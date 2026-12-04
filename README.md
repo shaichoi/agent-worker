@@ -37,7 +37,7 @@ aw rm job
 전부 똑같습니다. 그래서 `aw`는 명령을 **그대로** 받고 그 세 가지만 거들어 줍니다.
 
 - 프롬프트 → `--stdin-file` 로 표준 입력에 물림 (기본 표준 입력은 `/dev/null`이라 멈추지 않음)
-- 인증 → `--env KEY=VAL` 통과. claude·codex 는 `--profile` 로 [계정](#여러-계정-aw-profile)을 고름
+- 인증 → `--env KEY=VAL` 통과. claude·codex·agy 는 `--profile` 로 [계정](#여러-계정-aw-profile)을 고름
 - 결과 → 그냥 stdout 파일. JSON이면 `--field` 로 값 하나 꺼내기
 
 ## 요구사항
@@ -93,8 +93,8 @@ cd agent-worker
 | 명령 | 하는 일 |
 | --- | --- |
 | `aw run [옵션] -- <명령...>` | 워커를 백그라운드로 띄움 |
-| `aw list [--json]` | 목록과 상태 |
-| `aw status <이름>` | 하나의 상세 |
+| `aw list [--json] [--state S] [--name 글롭] [--tag T] [--agent A] [--limit N]` | 목록과 상태. [기계로 읽기](#기계로-읽기-list---json-status---json) |
+| `aw status <이름> [--json]` | 하나의 상세 (`--json` 은 `aw list --json` 의 한 줄과 같은 객체) |
 | `aw logs <이름> [-f] [-n N]` | 표준 출력 (`-f` 는 따라가기) |
 | `aw errs <이름>` | 표준 오류 |
 | `aw peek [이름...]` | [진행 상황](#진행-상황-보기): 지금 도는 명령, 최근 활동, worktree 변경 |
@@ -103,7 +103,7 @@ cd agent-worker
 | `aw resume <이름> [--fork] -- '프롬프트'` | 그 워커의 [대화를 이어서](#대화-이어하기) 새 워커로 (같은 모델·수준). `--fork` 는 새 세션으로 갈라짐 |
 | `aw resume --list [-d 경로] [--json]` | 이어할 만한 워커: 모델·수준, 캐시가 살아 있을지, 문맥 크기, 작업 첫 줄 |
 | `aw wait <이름...> [--timeout N] [--idle N]` | 끝날 때까지 대기 (실패면 0이 아닌 코드). `--idle` 은 [조용함](#조용할-때-생각-중인가-멈췄나) 알림 |
-| `aw say <이름> [--now\|--interrupt] -- '메시지'` | 도는 claude 워커에 [같은 세션으로 메시지](#도는-중에-메시지-넣기-aw-say)를 넣음 |
+| `aw say <이름> [--now\|--interrupt] -- '메시지'` | 도는 claude·agy·devin·codex 워커에 [같은 세션으로 메시지](#도는-중에-메시지-넣기-aw-say)를 넣음 |
 | `aw stop <이름...>` | 프로세스 그룹째 종료 |
 | `aw rm <이름...>` / `aw clean [--all]` | 기록 정리 (worktree 도 함께) |
 | `aw prune [--dry-run]` | 프로세스가 사라진 워커(`lost`)만 정리. 그룹에 산 것이 있거나 worktree 에 변경이 있으면 남김 |
@@ -113,7 +113,7 @@ cd agent-worker
 | `aw brief [--init]` | [워커 지시문](#워커-지시문-brief) 확인 / 권장값으로 켜기 |
 | `aw pick [on\|off\|key]` / `aw pick -- '작업'` | (실험용) Jev 가 [작업에 맞는 에이전트·모델을 골라](#에이전트-고르기-aw-pick-실험용) 워커를 띄움 |
 | `aw skill [install\|remove] [에이전트...]` | 에이전트용 [스킬](#에이전트가-aw-를-쓰게-하기-스킬) 상태 / 넣기 / 빼기 |
-| `aw profile [add\|login\|rm\|pool\|use\|set] [claude\|codex] [이름]` | [여러 계정](#여러-계정-aw-profile): 목록(로그인한 계정, 최근 사용량), 만들기, 로그인, 지우기, 계정 풀, `--profile` 없이 쓸 계정, 계정별 모델·수준 |
+| `aw profile [add\|login\|rm\|pool\|use\|set\|token] [claude\|codex\|agy] [이름]` | [여러 계정](#여러-계정-aw-profile): 목록(로그인한 계정, 최근 사용량), 만들기, 로그인, 지우기, 계정 풀, `--profile` 없이 쓸 계정, 계정별 모델·수준, claude 의 [긴 토큰](#claude-의-긴-토큰-claude-setup-token) |
 | `aw gateway [add\|key\|models\|rm] [이름]` | OpenGateway 등 [게이트웨이의 모델](#게이트웨이-aw-gateway)을 codex·claude 프로필로. 키 넣기/빼기 |
 | `aw setup` | 설치 점검 (터미널에서는 빠진 것마다 물어봄) |
 | `aw uninstall [--yes] [--dry-run]` | 워커 기록·설정·스킬·실행 파일을 모두 [제거](#제거) (터미널이면 한 번 물음) |
@@ -145,11 +145,13 @@ if aw wait build test; then echo "둘 다 성공"; else echo "실패한 워커 �
 | `-f, --stdin-file <파일>` | 표준 입력으로 물릴 파일 |
 | `-e, --env KEY=VAL` | 환경변수 (여러 번 가능) |
 | `--tag <문자열>` | 분류용 꼬리표 |
-| `--profile <이름>` | claude·codex 의 [계정](#여러-계정-aw-profile) (`CLAUDE_CONFIG_DIR`·`CODEX_HOME` 을 그 계정 폴더로). `default` 는 기본 계정, `pool` 은 계정 풀에서 최근 사용량이 가장 적은 계정. 늘 쓰려면 `AW_CLAUDE_PROFILE`·`AW_CODEX_PROFILE` |
+| `--profile <이름>` | claude·codex·agy 의 [계정](#여러-계정-aw-profile) (`CLAUDE_CONFIG_DIR`·`CODEX_HOME` 을 그 계정 폴더로, agy 는 명령에 `--gemini_dir <계정 폴더>`). `default` 는 기본 계정, `pool` 은 계정 풀에서 최근 사용량이 가장 적은 계정. 늘 쓰려면 `AW_CLAUDE_PROFILE`·`AW_CODEX_PROFILE`·`AW_AGY_PROFILE` |
 | `--max-input-tokens N` | 컨텍스트 경고 기준을 직접 지정 (`0`이면 끄기) |
 | `--no-defaults` | 에이전트별 기본 옵션을 붙이지 않음 |
 | `--no-brief` | 워커 지시문을 붙이지 않음 |
 | `--no-say` | claude 를 [도는 중에 메시지를 받게](#도는-중에-메시지-넣기-aw-say) 띄우지 않음 (예전처럼 프롬프트를 인자로) |
+| `--acp` / `--no-acp` | [ACP 로](#acp-로-띄우기-기본---no-acp-로-끔) 띄움 / `-p` 로 띄움. agy·devin 은 기본이 ACP(늘 `-p` 로: `AW_ACP=0`) |
+| `--no-token` | claude 계정에 넣어 둔 [긴 토큰](#claude-의-긴-토큰-claude-setup-token) 대신 로그인으로 (늘: `AW_NO_TOKEN=1`) |
 
 ## 쓰는 법
 
@@ -192,7 +194,8 @@ aw say c1 --interrupt -- "빌드 멈추고 설정부터 봐"  # 도는 도구를
 aw say c1 -f more.md                                # 파일 내용을 메시지로
 ```
 
-- **claude 만 됩니다.** `claude -p --output-format stream-json` 으로 띄우면 aw 가 알아서 받을 수 있게 둡니다.
+- **claude, agy·devin(ACP, 기본), codex 가 됩니다.** agy·devin 은 [아래](#acp-로-띄우기-기본---no-acp-로-끔)에 따로 적습니다.
+  claude 는 `claude -p --output-format stream-json` 으로 띄우면 aw 가 알아서 받을 수 있게 둡니다.
   claude 의 `--input-format stream-json` 으로 표준 입력을 열어 두고, 프롬프트(지시문 포함)를 그 첫 줄로 넣습니다.
   이 모드에서는 인자의 프롬프트를 claude 가 무시해서입니다(실측). `aw status`·`aw list` 의 명령에는 프롬프트가
   그대로 보이고, `aw resume` 도 똑같이 잇습니다. 끄려면 `aw run --no-say`(또는 `AW_NO_SAY=1`)입니다.
@@ -201,10 +204,24 @@ aw say c1 -f more.md                                # 파일 내용을 메시지
   그래서 마지막 메시지에 대한 답이 `aw result --field result` 입니다.
 - **늦으면 거절:** 일을 마치고 입력을 닫은 뒤에 넣으면 거절하고 `aw resume` 을 알려 줍니다. 끝난 워커도 같습니다.
   `aw peek`·`aw status` 에 넣은 메시지 수와 그중 전달된 수가 보입니다.
-- **다른 에이전트:** codex 는 `codex exec` 로는 못 넣습니다(`codex queue` 는 다음 턴 대기열이라 exec 가 끝나면 버려짐,
-  실측). 도중에 넣는 `turn/steer` 는 codex 앱 서버에만 있습니다(스키마로 확인). kiro-cli·devin 은 ACP 모드에만 그런
-  기능이 있는 것으로 보여(실행 파일의 문자열, 돌려 보진 않음) 아직 다루지 않습니다. 이들은 멈추고 `aw resume` 으로
-  같은 세션을 잇습니다.
+- **agy(ACP):** 같은 세션에 `session/prompt` 를 하나 더 보냅니다. agy 는 도는 턴에 새 프롬프트가 오면 도는 도구는
+  끝까지 두고 그 메시지를 같은 턴에 합쳐 이어 갑니다(실측 1.5.12: `sleep 6; echo AAA` 를 돌리는 중에 "끝에 BBB 를
+  덧붙여" 를 넣자 답이 `AAA\nBBB`). 그래서 `--now` 는 기본과 같고, `--interrupt` 는 먼저 `session/cancel` 로 도는
+  턴을 끊습니다(1초 안에, 도는 명령은 실패로). 취소가 끝나기 전에 보낸 프롬프트는 agy 가 거절해서("the running
+  prompt is being cancelled; wait for it to finish", 실측) aw 가 끊긴 턴의 응답을 기다렸다가 보냅니다. 마지막으로 보낸
+  프롬프트의 응답이 오면 끝입니다.
+- **devin(ACP):** agy 와 같게 다룹니다. devin 도 도는 턴에 합치는데, 합친 프롬프트들이 턴이 끝날 때 한꺼번에
+  응답합니다(실측 3000.11.3: `sleep 12; echo AAA` 중에 "BBB 도" 를 넣자 답이 `AAA
+BBB`). `--interrupt` 는 바로
+  `cancelled` 로 끊기고, 끊긴 턴이 끝나기 전에 보낸 프롬프트는 그 턴에 삼켜지므로 aw 가 기다렸다가 보냅니다(실측: 30초
+  명령을 끊고 3초 만에 새 메시지에 답).
+- **codex(`exec`):** 도는 턴에 넣을 길이 없습니다(`codex queue` 는 다음 턴 대기열이라 exec 가 끝나면 쓰이지 않음, 실측 0.174).
+  그래서 aw 가 메시지를 받아 두었다가(`chain.q`) 지금 턴이 끝나면 같은 세션으로 이어 돌립니다:
+  `codex exec <exec 옵션> resume <세션> <모델·수준> '메시지'`. 출력은 같은 `out` 에 이어 붙고, 메시지 자리에는
+  `{"type":"aw.say",…}` 줄이 남습니다. `--interrupt` 는 지금 codex 를 끊고(TERM) 바로 그 메시지로 잇습니다(실측 0.174:
+  `sleep 25` 중에 끊고 14초 만에 첫 명령을 기억해 답함). `--now` 는 기본과 같습니다. 끄려면 `aw run --no-say`.
+  도는 턴에 바로 끼워 넣는 `turn/steer` 는 codex 앱 서버에만 있어(스키마로 확인) 다음에 붙일 일로 남겨 두었습니다.
+- **kiro-cli** 는 ACP(`kiro-cli acp`)가 있지만 아직 다루지 않습니다. 멈추고 `aw resume` 으로 같은 세션을 잇습니다.
 - **`--interrupt` 는 메시지와 함께만** 받습니다. 끊기만 하면 결과가 안 나올 수 있어(그러면 입력을 닫을 때를 모름)
   워커가 끝나지 않을 수 있어서입니다. 그냥 멈추려면 `aw stop` 입니다.
 - claude 가 입력을 읽지 않고 끝나도(오류 등) 워커는 그 코드로 끝납니다. aw 는 `tail -f inbox | claude` 로 띄우고,
@@ -298,7 +315,7 @@ lv-d  running  6m12s  devin
 | **codex** | `npm i -g @openai/codex` | ChatGPT 계정 또는 `CODEX_API_KEY` | `codex exec "..."` 또는 stdin `-` | JSONL(`--json`) |
 | **kiro-cli** (Kiro) | Kiro 공식 설치 안내 (kiro.dev) | `kiro-cli login` | `kiro-cli chat "..."` (맨 끝) 또는 stdin | `finalText`, `status` (`stream-json`) |
 
-무인 실행에 필요한 권한 옵션과 기본 모델(claude `claude-opus-5-5`@xhigh, codex `gpt-6.1-sol`, agy `gemini-4-hydrogen`@high,
+무인 실행에 필요한 권한 옵션과 기본 모델(claude `claude-opus-5-5`@xhigh, codex `gpt-6.2-sol`@high, agy `gemini-4-hydrogen`@high,
 devin `swe-2-max`, kiro-cli `claude-opus-5.5`)은
 `aw`가 **자동으로 붙입니다** ([기본 옵션](#기본-옵션-권한-우회-모델) 참고).
 
@@ -323,16 +340,20 @@ aw 워커로 셸 명령·파일 작성·이어하기). 수준은 low, medium, hi
 수준을 뺀 이름(`gemini-4-hydrogen`)은 `--effort` 가 있어야 하고, `gemini-4-hydrogen-high` 에
 `--effort low` 를 같이 주면 부딪쳐 실패합니다(실측). 그래서 `--model` 이나 `--effort` 중 하나라도
 직접 주면 aw 는 모델 줄을 통째로 붙이지 않습니다. 기본값을 바꾸려면
-`aw defaults set agy --model gemini-4-argon-high` 처럼 합니다.
+`aw defaults set agy --model gemini-4-neon-high` 처럼 합니다. 판단이 무거운 일만 Neon 으로 올리려면 그 워커에
+`--model gemini-4-neon --effort high` 를 줍니다. 실측(2026-12, 작업 5종 × 2번, 숨은 테스트로 채점)에서 Hydrogen·Neon(high)은
+모두 만점이었고, Hydrogen 이 약 2배 빨랐고 Gemini 사용량을 절반쯤 썼습니다. 그래서 기본은 Hydrogen 입니다.
 
-**사용량과 한도**: agy 는 구독 한도를 출력에 남기지 않아서 `aw profile agy` 가 `agy -p /usage` 로 직접 묻습니다
-(6초쯤, `-q` 면 마지막으로 물은 것). Google 로그인은 컴퓨터(OS 사용자)마다 하나뿐이라 계정 줄도 하나이고, 여러 계정·
-계정 풀은 없습니다. 같은 계정을 쓰는 다른 컴퓨터·IDE 에서 쓴 양도 들어 있습니다.
+**사용량과 한도**: agy 는 구독 한도를 출력에 남기지 않아서 `aw profile agy` 가 계정마다 `agy -p /usage` 로 직접
+묻습니다(6초쯤, 계정들을 한꺼번에, `-q` 면 마지막으로 물은 것). 같은 계정을 쓰는 다른 컴퓨터·IDE 에서 쓴 양도
+들어 있습니다. 계정이 여럿이면 [여러 계정](#여러-계정-aw-profile)처럼 계정 폴더로 나눕니다.
 
 ```
 $ aw profile agy
-agy 계정   (Google 로그인 하나뿐: 여러 계정·계정 풀은 없음. 사용량은 agy -p /usage 로 물음)
-  * default            로그인 됨                                Gemini 5시간 100%(2h57m 뒤 초기화) · 7일 31%, Claude·GPT 5시간 0% · 7일 0%, Argon 7일 1%  (방금 물음)
+agy 계정   (aw run --profile <이름> -- agy …   늘 쓸 계정: AW_AGY_PROFILE)
+  --profile 없이 띄우면: default   (기본)
+  계정 풀: 로그인된 계정 모두   (정하려면 aw profile pool agy <이름...>)
+  * default            me@gmail.com                             Gemini 5시간 100%(2h57m 뒤 초기화) · 7일 31%, Claude·GPT 5시간 0% · 7일 0%, Argon 7일 1%  (방금 물음)
 ```
 
 한도에 걸려 끝난 워커는 `aw wait`·`aw status` 가 알리고, 그 자리에서 사용량을 한 번 물어 언제 풀리는지 보입니다.
@@ -364,6 +385,43 @@ aw run -n a2 -f spec.md -- agy --output-format stream-json
 ```
 
 `-p` 와 표준 입력을 같이 주면 `-p` 가 이기고 표준 입력은 무시됩니다.
+
+#### ACP 로 띄우기 (기본, `--no-acp` 로 끔)
+
+agy 는 `agy acp` 로 [ACP(Agent Client Protocol)](https://agentclientprotocol.com) 서버로도 돕니다. 표준 입출력으로
+JSON-RPC 를 주고받는 프로토콜이라, 한 번 실행하고 끝나는 `-p` 와 달리 한 프로세스에서 세션을 열고, 모델을 정하고,
+프롬프트를 보내고, 도는 중에 메시지를 더 넣거나 끊을 수 있습니다. aw 는 agy 를 기본으로 이렇게 띄우고 그 클라이언트가
+됩니다(`-p` 로 띄우려면 `--no-acp`, 늘: `AW_ACP=0`). 계정 폴더 옵션(`--gemini-dir`)이 `agy acp` 에만 공식으로 있는 것도
+까닭입니다([여러 계정](#여러-계정-aw-profile)). 명령은 늘 쓰던 모양 그대로 적습니다.
+
+```sh
+aw run -n a1 -- agy --output-format stream-json -p='테스트를 추가해줘'   # ACP 로 띄움
+aw say a1 -- '끝나면 README 도 고쳐줘'     # 같은 턴에 합쳐 반영
+aw wait a1 && aw result a1 --field response
+aw resume a1 -- '이어서 해줘'              # 이어서도 ACP. --no-acp 로 띄운 워커는 이어서도 -p
+```
+
+- **기록은 `agy … -p` 모양 그대로**이고(`cmd`, `args`), 띄울 때만 옮깁니다. 그래서 기본 옵션·지시문·`aw pick`·
+  `aw resume` 이 그대로 됩니다. `-p`(없으면 `-f` 파일)는 첫 프롬프트, `--model`·`--effort` 는 `session/set_model`
+  (`gemini-4-hydrogen` 과 `high` 면 `gemini-4-hydrogen-high`), `--effort` 만이면 설정 `thought_level`, `--mode` 는 설정
+  `mode`, `--conversation` 은 `session/resume`, `--output-format` 은 뺍니다. `--dangerously-skip-permissions`·
+  `--sandbox`·`--add-dir`·`--agent`·`--log-file` 은 `agy acp` 에 그대로 넘깁니다.
+- **옮기지 못하면 `-p` 로 띄우고 알립니다:** 그 밖의 옵션(`--settings`, `--json-schema` 등), `--effort max`(ACP 의 수준은
+  low·medium·high·xhigh), 그리고 `--dangerously-skip-permissions` 가 없을 때입니다. ACP 는 권한을 클라이언트에게 묻는데
+  워커에는 답할 사람이 없어서입니다(기본 옵션이 이 옵션을 붙입니다).
+- **성패:** agy 는 입력이 닫히면 늘 코드 0 으로 끝납니다(실측). 그래서 마지막 프롬프트 응답의 `stopReason` 으로 정합니다.
+  `end_turn` 이면 0, 그 밖(`refusal`, `max_tokens`, 취소)이나 오류 응답, 판정 없이 끝나면 1 입니다. 오류 문구는 오류
+  출력에 `aw acp:` 로 남아(`aw errs`) 한도 알림과 `aw pick` 의 모델 거부 재시도가 그대로 알아봅니다. 사유는 `meta` 의
+  `acp_result` 와 `aw result --field stopReason` 에 있고, `--field status` 는 `-p` 처럼 `SUCCESS`·`ERROR` 입니다.
+- **출력**은 ACP 사건(`session/update`)입니다. `aw peek` 이 도구 호출·답·생각(`agent_thought_chunk`, `-p` 에는 없음)을
+  풀어 보여 주고, `--field response` 는 마지막 턴의 답 조각을 이어 붙인 것입니다.
+- **이어하기:** `session/resume` 은 앞 대화를 다시 흘리지 않고 잇습니다. 이은 세션은 모델·수준이 agy 기본값(Gemini 4
+  Neon High)으로 돌아가서 aw 가 매번 다시 정합니다(실측). `-p` 로 돈 워커의 대화 ID 로도 이어지니(실측) `-p` 워커를
+  `aw resume <이름> --acp` 로 이을 수 있고, ACP 로 돈 워커를 `--no-acp` 로(`-p --conversation`) 이을 수도 있습니다.
+- **사용량:** ACP 에는 `/usage` 가 없어서 `aw profile agy` 와 한도 알림은 여전히 `agy -p /usage` 로 묻습니다(일을
+  시키는 게 아니라 한 번 묻는 것).
+- 클라이언트는 POSIX sh 입니다(워커 폴더의 `acp.sh`). 요청 id 는 `aw-init`, `aw-new`, `aw-p1` 처럼 문자열로 붙이고,
+  1초마다 `out` 을 읽어 응답을 확인합니다. 실측 1.5.12, 2026-11.
 
 **`--output-format stream-json` 을 권합니다.** 도중 사건(도구 호출, 단계)이 한 줄씩 쌓여 `aw peek` 과
 `aw logs -f` 로 진행이 보입니다. 마지막 줄이 아래 `json` 결과와 같은 내용이라 `--field` 는 똑같이 됩니다.
@@ -486,6 +544,27 @@ SWE-2 의 컨텍스트는 262K 입니다. `--model` 로 Claude·GPT·Gemini 를 
 aw run -n g1 --max-input-tokens 1000000 -- devin -p "설계를 검토해줘" --model gemini-3-8-flash-high
 ```
 
+#### devin 도 ACP 로 (기본, `--no-acp` 로 끔)
+
+devin 도 `devin acp` 로 ACP 서버가 됩니다. aw 는 agy 처럼 기본으로 옮겨 띄웁니다(`-p` 로: `--no-acp`, 늘: `AW_ACP=0`).
+`devin -p` 는 세션 ID 를 남기지 않아 `aw resume` 이 `-c`(그 디렉터리의 가장 최근 대화)로 이었는데, ACP 로 띄우면 세션 ID 가
+남아 그 세션으로 잇고, 도는 중에 [`aw say`](#도는-중에-메시지-넣기-aw-say)로 메시지를 넣을 수 있습니다.
+
+```sh
+aw run -n d4 -- devin -p "테스트를 추가해줘"         # ACP 로 띄움. 기본 옵션이 --permission-mode dangerous 등을 붙임
+aw say d4 -- '끝나면 README 도'                       # 같은 턴에 합쳐 반영
+aw resume d4 -- '이어서'                              # session/load 로 그 세션을 이음 (이어서도 ACP)
+```
+
+- `-p`(없으면 `--prompt-file`, `-f`)는 첫 프롬프트, `--model` 은 `devin acp --model`, `--permission-mode dangerous` 는
+  설정 `mode=bypass`(devin acp 에는 권한 우회 플래그가 없고 이 모드가 있음, 실측), `-r <ID>` 는 `session/load` 입니다.
+  `--respect-workspace-trust` 는 뺍니다. devin 에는 `session/resume` 이 없어서, `session/load` 가 앞 대화를 다시 흘린 뒤
+  잇습니다. aw 는 다시 흘린 답을 이번 답에 섞지 않습니다.
+- dangerous 가 아닌 권한 모드(답할 사람이 없음), `-c`, 그 밖의 옵션이 있으면 알리고 `-p` 로 띄웁니다.
+- 성패는 agy 처럼 마지막 프롬프트 응답의 `stopReason` 입니다(입력을 닫으면 늘 코드 0, 실측). 오류 출력(`aw errs`)에는
+  devin 의 INFO 로그가 함께 쌓입니다.
+- 실측 3000.11.3, 2026-12: 실행, `aw say`(같은 턴에 합침), `--interrupt`, `aw resume`(session/load).
+
 ### codex — OpenAI Codex CLI
 
 ```sh
@@ -549,6 +628,8 @@ aw wait k1 && aw result k1 --field finalText
   Opus 5 모두). 그래서 [지시문](#워커-지시문-brief)에서도 그런 문장을 뺐습니다.
 - **코드 0 인 실패는 aw 가 실패로**: 위의 거절과 권한 거부는 kiro-cli 가 코드 0 으로 끝나도 aw 가 **코드 1**(`failed`)로
   남기고, `meta` 에 원래 코드(`agent_exit=0`)와 사유(`fail_reason=model_refused` / `tools_denied`)를 적습니다.
+  오류로 끝나도 코드 0 인 경우(`Error: Internal error (code -32603): … bearer token … is invalid`, 실측 2.24.1: 로그인
+  토큰이 풀렸을 때)도 실패로 남기고 사유는 `agent_error` 입니다. 그때는 `kiro-cli login` 으로 다시 로그인합니다.
   `aw wait`·`aw status` 가 사유를 보여 줍니다. 확실한 신호만 봅니다. 도구 호출의 `failed`(테스트 실패, 없는 파일 읽기 등)는
   작업 도중의 정상 과정이라 보지 않고, 답으로만 "못 했다" 고 한 경우도 코드로는 잡히지 않습니다.
 
@@ -590,8 +671,8 @@ aw resume job-r1 -- '테스트도 추가해줘'                   # → job-r2
 
 ```
 이어하기: review → review-r1  (세션 01a102cc-…)
-  모델·수준: 원래 워커 그대로 gpt-6-sol · high   (지금 기본값은 gpt-6.1-sol · medium)
-             기본값으로 바꿔 이으려면 --model gpt-6.1-sol --effort medium. 모델이 바뀌면 캐시를 못 씁니다
+  모델·수준: 원래 워커 그대로 gpt-6-sol · high   (지금 기본값은 gpt-6.2-sol · high)
+             기본값으로 바꿔 이으려면 --model gpt-6.2-sol --effort high. 모델이 바뀌면 캐시를 못 씁니다
 ```
 
 **같은 세션은 한 번에 한 워커만 씁니다.** 그 세션을 쓰는 워커가 아직 돌면 `aw resume` 이 거절합니다(두 워커가 같은
@@ -650,7 +731,7 @@ codex(`codex exec fork`)만 됩니다. claude 갈래는 첫 요청에서 앞 문
 $ aw resume --list -d .
 이어할 만한 워커 (세션마다 마지막 워커, 최근에 끝난 순. 언제 이을지: aw help resume)
 
-review-r1   codex · gpt-6.1-sol · medium
+review-r1   codex · gpt-6.2-sol · high
     끝난 지 8m12s · 캐시 살아 있을 것 (약 21분 남음) · 문맥 91K (창의 35%) · 지금 기본값과 같음
     ~/work/app · 지적한 것 중 첫 번째를 고쳐줘
 
@@ -1009,7 +1090,7 @@ aw run -n ds --profile opengateway -- claude -p --output-format stream-json --ve
 
 ## 여러 계정 (aw profile)
 
-claude 나 codex 계정이 여럿이면 워커마다 계정을 고를 수 있습니다. 한 계정이 한도에 걸리면 다른 계정에서 같은
+claude, codex, agy 계정이 여럿이면 워커마다 계정을 고를 수 있습니다. 한 계정이 한도에 걸리면 다른 계정에서 같은
 대화를 이어 가고, 여유가 가장 많은 계정을 aw 가 고르게 할 수도 있습니다.
 
 계정마다 설정 폴더를 따로 둡니다. 자격 증명이 그 폴더에 들어가서 폴더를 나누면 계정이 나뉩니다.
@@ -1018,6 +1099,7 @@ claude 나 codex 계정이 여럿이면 워커마다 계정을 고를 수 있습
 | --- | --- | --- |
 | claude | `CLAUDE_CONFIG_DIR` = `~/.claude-profiles/<이름>` ([claude-profiles](https://github.com/shaichoi/claude-profiles)와 같음) | `~/.claude` (변수를 지움) |
 | codex | `CODEX_HOME` = `~/.codex-profiles/<이름>` | `~/.codex` |
+| agy | 명령에 `--gemini_dir ~/.gemini-profiles/<이름>` (ACP 는 `--gemini-dir`) | `~/.gemini` |
 
 codex 는 계정이 `auth.json` 하나뿐이고 여러 계정 기능이 없어서, claude-profiles 와 같은 방식으로 폴더를 나눕니다.
 계정과 상관없는 것은 기본 폴더로 링크해 같이 씁니다. 대화 기록·세션을 같이 쓰므로 계정을 바꿔도 같은 대화를
@@ -1027,11 +1109,24 @@ codex 는 계정이 `auth.json` 하나뿐이고 여러 계정 기능이 없어�
 | --- | --- | --- |
 | claude | `settings.json projects plugins hooks commands agents skills CLAUDE.md` (`CLAUDE_PROFILE_SHARED`) | `.credentials.json`, `.claude.json`, 기록, 캐시 |
 | codex | `config.toml AGENTS.md skills plugins hooks.json rules prompts sessions`, `<이름>.config.toml` (`AW_CODEX_SHARED`) | `auth.json`, 기록·상태 DB, 모델 목록 |
+| agy | `GEMINI.md config`, `antigravity-cli/` 의 `settings.json conversations brain annotations implicit presence knowledge skills history.jsonl` (`AW_AGY_SHARED`) | `antigravity-cli/antigravity-oauth-token`(로그인), `plugin_data`(Gmail 등 플러그인의 Google 연결), 대화 목록 DB, 캐시·로그 |
+
+agy 는 계정 폴더를 정하는 환경변수가 없어서 aw 가 띄우는 명령에 옵션으로 넣습니다. `-p` 의 도움말에는 없는 밑줄
+철자 `--gemini_dir` 이지만 됩니다(실측 1.5.17·1.5.22, 1.5.12 도 옵션은 받음. 하이픈 철자는 `-p` 가 모르는 옵션). 기록(`args.orig`)에는 넣지
+않아서 이어하기가 그때의 계정으로 다시 넣습니다. 대화는 폴더의 `conversations/<id>.db` 파일이라, 링크로 같이 쓰면 다른
+계정 폴더에서도 이어집니다(실측 1.5.17: 링크한 폴더에서 만든 대화를 기본 폴더에서 이어 감. 같은 Google 계정의 두
+폴더로 확인했고, 다른 계정끼리는 아직 해 보지 않았습니다). SQLite 파일(대화 목록 DB)은 링크하지 않고 폴더만 링크합니다.
+mac 은 로그인이 키체인에 들어가 폴더마다 나뉘는지 확인하지 못했습니다.
+
+**agy 계정은 본인 것만** 넣습니다. [Antigravity 약관](https://antigravity.google/terms)(2026-12)은 다른 하니스에서 agy 를
+도구·하위 에이전트로 부르는 것은 허용하지만, 개인 계정의 권한을 여러 사용자가 나눠 쓰거나 모아 쓰는 것(sharing,
+pooling, reselling)은 막습니다. 한 사람이 자기 계정 여러 개를 쓰는 것은 따로 적혀 있지 않습니다.
 
 ```sh
 aw profile add codex work                 # 폴더와 링크를 만들고, 터미널이면 바로 로그인 (codex login)
 aw profile add claude work-sub            # claude 는 claude auth login
 aw profile login codex work --device-auth # 브라우저가 없는 곳(SSH)에서 로그인
+aw profile add agy b                      # agy acp --gemini-dir <폴더> --login: 주소를 열고 받은 코드를 붙여 넣음 (SSH 에서도)
 aw profile                                # 목록: 로그인한 계정과 최근 사용량
 aw run --profile work -- codex exec --json "작업"
 aw run --profile pool -- claude -p --output-format stream-json --verbose "작업"   # 계정 풀에서 여유가 가장 많은 계정
@@ -1055,21 +1150,51 @@ codex 계정   (aw run --profile <이름> -- codex …   늘 쓸 계정: AW_CODE
   `auth.json` 의 id_token 에서 이메일·요금제를 읽습니다(`codex login status` 는 이메일을 안 알려 줌). 토큰은 꺼내지 않습니다.
 - **최근 사용량**: 그 계정으로 돈 가장 최근 aw 워커의 출력에서 읽습니다. claude 는 stream-json 의 `rate_limit_event`
   (5시간·7일 창의 사용률과 초기화 시각), codex 는 세션 파일의 `rate_limits`(주간 등)입니다. 초기화 시각이 지난 창은
-  0% 로 봅니다. aw 밖에서 쓴 양은 모릅니다.
+  0% 로 봅니다. aw 밖에서 쓴 양은 모릅니다. agy 는 출력에 한도가 없어 계정마다 `agy -p /usage` 로 묻고(aw 밖에서 쓴
+  양도 들어 있음), 이메일은 그 계정 폴더의 로그인 파일에 적힌 것(`id_token_email`)을 읽습니다.
 - **`--profile pool`**: 계정 풀(로그인된 계정 중 [정해 둔 것](#계정-풀과-워커에-쓰지-않을-계정), 정하지 않았으면 모두)에서
   최근 사용량(창들 중 가장 높은 사용률)이 가장 적은 계정을 고릅니다. 사용량을 모르는 계정은 0 으로 봐서 먼저 씁니다.
   고른 계정과 후보들의 사용량을 띄울 때 알려 주고 meta 에 `profile_pool=1` 을 남깁니다.
   0.25 까지는 이름이 `auto` 였습니다. claude·codex 의 auto 모드(권한·승인 방식)와 헷갈려 바꿨고, `--profile auto`,
   `AW_*_PROFILE=auto`, `aw profile use … auto` 도 그대로 받습니다(이름이 바뀌었다고 알림).
-- **고르는 순서**: `--profile` → `AW_CLAUDE_PROFILE`·`AW_CODEX_PROFILE` → `aw profile use` 로 정해 둔 계정 → 셸의
+  agy 는 계정마다 물은 사용량으로 고릅니다. `AW_AGY_USAGE_TTL` 초(기본 600)보다 오래됐으면 새로 묻고(계정들을 한꺼번에),
+  워커 모델의 묶음 창만 봅니다. Gemini 모델 워커는 Claude·GPT 한도를, Claude·GPT 모델 워커는 Gemini 한도를 보지 않습니다.
+- **고르는 순서**: `--profile` → `AW_CLAUDE_PROFILE`·`AW_CODEX_PROFILE`·`AW_AGY_PROFILE` → `aw profile use` 로 정해 둔 계정 → 셸의
   `CLAUDE_CONFIG_DIR`·`CODEX_HOME` 이 계정 폴더면 그 계정(claude-use 로 바꾼 셸 등) → `default`. 없는 계정이면 띄우지 않고
   만드는 법을 알려 줍니다.
+
+### claude 의 긴 토큰 (claude setup-token)
+
+`claude setup-token` 은 1년 가는 토큰(`sk-ant-oat…`)을 줍니다. 계정마다 넣어 두면 그 계정으로 띄우는 워커는 로그인
+대신 이 토큰(`CLAUDE_CODE_OAUTH_TOKEN`)으로 돕니다. 로그인은 몇 시간마다 갱신되고, 여러 워커가 함께 갱신하다 풀리기도
+합니다. 긴 토큰은 추론 전용이라 Remote Control·Chrome 은 안 되지만 워커(`-p`)에는 필요 없습니다.
+
+```sh
+claude setup-token                       # 브라우저에서 그 계정으로 로그인하면 토큰이 나옴
+aw profile token claude work-a           # 붙여 넣음 (화면에 안 보임, 표준 입력 한 줄도 됨. 인자로는 안 받음)
+aw run --profile work-a -- claude -p …   # 이 토큰으로 돎 ("저장한 긴 토큰으로" 라고 알림)
+aw run --profile work-a --no-token -- …  # 이번만 로그인으로
+aw profile token claude work-a --clear   # 지움
+```
+
+- 토큰은 `~/.config/agent-worker/tokens/claude@<계정>`(`AW_TOKENS`, 나만 읽기)에 두고 띄울 때 읽습니다. 워커 기록
+  (`launch.sh`, `meta`, 명령)에는 남지 않고, meta 에는 `auth=token` 만 적습니다.
+- 이 변수는 계정 폴더의 로그인보다 먼저입니다(실측 2.1.332: 있으면 `claude auth status` 가 `oauth_token`). 그래서 계정이
+  정해진 워커는 aw 가 정합니다. 그 계정의 토큰이 있으면 그것을 넣고, 없으면 지웁니다. 셸에 둔 토큰이 다른 계정의
+  워커를 그 토큰의 계정으로 돌리지 않게 하려는 것입니다. 기본 계정에 넣어 둔 토큰이 없으면 셸의 것을 그대로 둡니다.
+- 게이트웨이 프로필이나 `ANTHROPIC_BASE_URL` 이 있는 워커에는 넣지 않습니다(구독 토큰이 다른 주소로 가지 않게).
+  `-e CLAUDE_CODE_OAUTH_TOKEN=…` 으로 직접 준 것은 그대로 둡니다.
+- 토큰이 거절되면(`401 Invalid bearer token` 등) `aw wait`·`aw status` 가 알립니다. aw 는 토큰이 그 계정 것인지 확인하지
+  못합니다(토큰으로는 `claude auth status` 가 이메일을 알려 주지 않음). `aw profile` 목록에는 "긴 토큰"으로 보입니다.
+- codex 의 비슷한 것(개인 접근 토큰, `CODEX_ACCESS_TOKEN`)은 ChatGPT Business·Enterprise 워크스페이스에서만 만들 수
+  있어 넣지 않았습니다.
 
 ### 계정마다 기본 모델·수준
 
 ```sh
 aw profile set claude work-a --model claude-sonnet-5 --effort high
 aw profile set codex work --model gpt-6-astra --effort xhigh   # codex 의 수준은 -c model_reasoning_effort=
+aw profile set agy b --model gemini-4-neon --effort high
 aw profile set claude work-a                                   # 보기
 aw profile set claude work-a --clear                           # 지우기 (일반 기본값을 씀)
 ```
@@ -1113,8 +1238,8 @@ claude 계정   (aw run --profile <이름> -- claude …)
 ### 한도에 걸리면 다른 계정으로
 
 `aw wait`·`aw status` 가 한도에 걸린 것 같으면 알립니다. claude 의 `rate_limit_event` 가 `rejected` 이거나, codex 사용률이
-100% 이거나, 출력 끝에 한도 문구가 있을 때입니다. agy 도 알리지만 계정이 하나라 다른 계정으로 잇지는 않고, 언제
-풀리는지 보입니다([agy](#agy--antigravity-cli-gemini)).
+100% 이거나, 출력 끝에 한도 문구가 있을 때입니다. agy 는 오류 출력의 한도 문구로 알아채고, 그 계정의 사용량을 물어
+언제 풀리는지 보입니다([agy](#agy--antigravity-cli-gemini)). agy 계정이 둘 이상이면 다른 계정으로 잇는 법도 알립니다.
 
 ```
 c3: failed (종료 코드 1)
@@ -1151,7 +1276,7 @@ c3: failed (종료 코드 1)
 aw defaults                            # 지금 적용 중인 것 (파일 내용과, 파일에 없는 권장값)
 aw defaults get agy                    # agy 에 붙는 묶음을 한 줄에 하나씩
 aw defaults get agy --model            # 그중 --model 이 든 묶음만 → --model gemini-4-hydrogen --effort high
-aw defaults set agy --model gemini-4-argon-high    # 옵션이 겹치는 줄을 바꿈 (없으면 넣음)
+aw defaults set agy --model gemini-4-neon-high     # 옵션이 겹치는 줄을 바꿈 (없으면 넣음)
 aw defaults set agy --model gemini-4-hydrogen --effort xhigh    # 줄이 통째로 바뀌니 수준만 바꿀 때도 모델을 같이
 aw defaults unset agy --model          # 그 줄을 뺌 (옵션을 빼면 그 명령의 줄 전부)
 aw defaults --init                     # 권장값으로 켜기 (--force 면 되돌리기)
@@ -1175,7 +1300,8 @@ $ aw run -n a1 -- agy -p='리팩터링'
 | `devin` | `--permission-mode dangerous --respect-workspace-trust false` |
 | | `--model swe-2-max` |
 | `codex` | `--sandbox workspace-write` |
-| | `--model gpt-6.1-sol` (수준은 codex 설정의 `model_reasoning_effort`. codex 0.158 은 이 모델을 거절하니 `codex update`) |
+| | `--model gpt-6.2-sol` (codex 0.174 부터 목록에 있음. 없으면 `codex update`) |
+| | `-c model_reasoning_effort=high` (모델과 따로 두어, 없으면 컴퓨터마다 다른 codex 설정을 따름) |
 | `kiro-cli` | `--trust-all-tools` |
 | | `--model claude-opus-5.5` |
 | | `--agent-engine v3` (기본 엔진 v2 는 `--model` 을 무시해서, [위](#kiro-cli--kiro-cli) 참고) |
@@ -1204,7 +1330,7 @@ $ aw run -n a1 -- agy -p='리팩터링'
 
 ```
 myagent --yolo --quiet
-agy --model gemini-4-argon-high
+agy --model gemini-4-neon-high
 kiro-cli --model claude-sonnet-5
 ```
 
@@ -1277,8 +1403,11 @@ mytool 128000
 | `inbox` | (`aw say`) claude 의 표준 입력. 첫 줄이 프롬프트, `aw say` 가 한 줄씩 덧붙임 |
 | `say.sh`, `tailpid`, `inbox.closed` | (`aw say`) 일을 마치면 입력을 닫는 감시, inbox 를 따라가는 `tail`, 닫았다는 표시 |
 | `fallback.sh`, `out.model`, `err.model` | `aw pick` 이 고른 모델이 거부될 때 대신 돌리는 스크립트와 첫 시도의 출력 |
+| `acp.sh`, `acp.conf`, `acp.prompt` | (ACP 워커) ACP 클라이언트, 그 설정(세션·모델·수준), JSON 문자열로 바꾼 첫 프롬프트. `inbox` 는 에이전트에 보낸 요청들 |
+| `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
+| `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
-상태는 `running`(pid 살아 있음), `done`(코드 0), `failed`(0 아님. kiro-cli 의 거절·권한 거부는 코드 0 이어도
+상태는 `running`(pid 살아 있음), `done`(코드 0), `failed`(0 아님. kiro-cli 의 거절·권한 거부·오류는 코드 0 이어도
 aw 가 1 로 남김, [위](#kiro-cli--kiro-cli) 참고), `stopped`(`aw stop`),
 `lost`(종료 코드 없이 프로세스가 사라짐)입니다. 재부팅 전에 띄운 워커도 `lost` 입니다. pid 는 재부팅 뒤 다른
 프로세스가 다시 쓰므로, 띄울 때 `meta` 에 부팅 ID 를 적어 두고 다르면 pid 를 보지 않습니다(`aw stop` 도 신호를 보내지 않음).
@@ -1286,6 +1415,33 @@ aw 가 1 로 남김, [위](#kiro-cli--kiro-cli) 참고), `stopped`(`aw stop`),
 `lost` 워커만 치우려면 `aw prune` 입니다(`--dry-run` 으로 미리 보기). 끝난 워커(`done`·`failed`·`stopped`)는 남깁니다.
 프로세스 그룹에 아직 살아 있는 것(에이전트가 띄운 서버 등)이 있거나 worktree 에 커밋하지 않은 변경이 있으면
 지우지 않고 알려 줍니다. 앞의 것은 `aw stop`, 뒤의 것은 살펴본 뒤 `aw rm` 으로 지웁니다.
+
+## 기계로 읽기 (list --json, status --json)
+
+다른 도구가 aw 를 부를 때는 사람용 출력 대신 이것을 읽습니다.
+
+```sh
+aw list --json                              # 모든 워커 (배열)
+aw list --json --state failed,lost --limit 20   # 거르기: --state(쉼표로 여럿) --name '글롭' --tag --agent --limit N(최근 N 개)
+aw status job --json                        # 워커 하나 (객체). 그런 워커가 없으면 종료 코드 4
+```
+
+| 필드 | 뜻 |
+| --- | --- |
+| `name` `state` `dir` `cmd` `session` | 이름, 상태(`running` `done` `failed` `stopped` `lost`), 작업 폴더, 명령, 세션 ID |
+| `exit` `started` `finished` `elapsed` | 종료 코드(문자열, 없으면 `""`), 띄운 시각(epoch), 끝난 시각(문자열), 경과(초) |
+| `agent` `model` `effort` `profile` | 에이전트, 붙은 모델·수준(기본 옵션 포함), 계정 |
+| `tag` `worktree` `branch` `acp` `resumed_from` `fork_of` | 꼬리표, worktree, ACP 로 띄웠는지, 이은·갈라진 원래 워커 |
+| `limit` | 한도에 걸려 끝났는지 (`true`/`false`, 아직 모르면 `null`) |
+| `reason` | 끝난 사유: `limit`, `exit`(0 아닌 코드), `stopped`, `lost`, kiro-cli 의 `model_refused`·`tools_denied`·`agent_error`, ACP 판정 `acp_error`·`acp_timeout`·`acp_cancelled`·`acp_refusal`·`acp_none`. 성공·도는 중이면 `null` |
+| `resets_at` | 한도가 풀리는 시각(epoch, 모르면 `null`). agy 는 오류의 "Resets in …"(없으면 그 계정의 `/usage`), claude·codex 는 워커 출력의 다 쓴 한도 창 |
+
+- 워커 수백 개도 1초 안팎입니다(실측 321개: 20초 → 0.2초). awk 한 번이 워커들의 기록 파일을 읽고, 끝나지 않은 워커만
+  프로세스를 확인합니다. 끝난 워커에서 한 번만 하면 되는 일(세션 ID 찾기, 한도 확인)은 결과를 `meta` 에 적어 둡니다.
+- 예전 필드(`name` `state` `exit` `started` `finished` `dir` `session` `cmd`)는 모양을 그대로 두었습니다.
+- 종료 코드: 그런 워커가 없으면 **4**(`status` `result` `logs` `peek` `wait` `stop` `rm` `say` `resume` 모두), 그 밖의 오류는 1.
+- `aw profile -q --json` 도 같은 방식으로 빨라졌습니다(321개에서 2.3초 → 0.35초). `-q` 는 claude 의 `auth status`·agy 의
+  `/usage` 를 묻지 않고 저장된 것만 봅니다.
 
 ## 환경변수
 
@@ -1300,12 +1456,17 @@ aw 가 1 로 남김, [위](#kiro-cli--kiro-cli) 참고), `stopped`(`aw stop`),
 | `AW_QUIET` | `300` | `aw peek` 이 조용함을 알리는 기준(초) |
 | `AW_CLAUDE_PROFILE` | (없음) | `--profile` 을 주지 않은 claude 워커가 쓸 계정 (`~/.claude-profiles/<이름>`, `default` 는 기본 계정, `pool`) |
 | `AW_CODEX_PROFILE` | (없음) | `--profile` 을 주지 않은 codex 워커가 쓸 계정 (`~/.codex-profiles/<이름>`, `default`, `pool`) |
+| `AW_AGY_PROFILE` | (없음) | `--profile` 을 주지 않은 agy 워커가 쓸 계정 (`~/.gemini-profiles/<이름>`, `default`, `pool`) |
+| `AW_AGY_USAGE_TTL` | `600` | agy 의 `--profile pool` 이 이보다 오래된(초) 사용량은 새로 물음 |
 | `AW_PROFILES` | `~/.config/agent-worker/profiles` | `aw profile pool`·`aw profile use` 가 쓰는 계정 설정 (계정 풀, --profile 없을 때 쓸 계정) |
-| `CLAUDE_PROFILE_ROOT` / `CODEX_PROFILE_ROOT` | `~/.claude-profiles` / `~/.codex-profiles` | 계정 폴더들이 있는 곳 |
-| `CLAUDE_PROFILE_SHARED` / `AW_CODEX_SHARED` | ([여러 계정](#여러-계정-aw-profile)의 표) | 계정 폴더에서 기본 폴더로 링크해 같이 쓸 것 (공백으로 구분) |
+| `CLAUDE_PROFILE_ROOT` / `CODEX_PROFILE_ROOT` / `AGY_PROFILE_ROOT` | `~/.claude-profiles` / `~/.codex-profiles` / `~/.gemini-profiles` | 계정 폴더들이 있는 곳 |
+| `CLAUDE_PROFILE_SHARED` / `AW_CODEX_SHARED` / `AW_AGY_SHARED` | ([여러 계정](#여러-계정-aw-profile)의 표) | 계정 폴더에서 기본 폴더로 링크해 같이 쓸 것 (공백으로 구분) |
 | `AW_BRIEF` | `~/.config/agent-worker/brief` | 워커 지시문 파일 |
 | `AW_NO_BRIEF` | (없음) | `1` 이면 지시문을 붙이지 않음 |
 | `AW_NO_SAY` | (없음) | `1` 이면 claude 를 도는 중에 메시지를 받게 띄우지 않음 (`--no-say`) |
+| `AW_ACP` | `1` | `0` 이면 agy·devin 을 ACP 대신 `-p` 로 띄움 (`--no-acp` 와 같음) |
+| `AW_TOKENS` | `~/.config/agent-worker/tokens` | claude 의 긴 토큰을 계정마다 두는 곳 (`aw profile token`) |
+| `AW_NO_TOKEN` | (없음) | `1` 이면 claude 워커에 저장한 긴 토큰을 넣지 않음 (`--no-token`) |
 | `AW_PICK` | `~/.config/agent-worker/pick` | `aw pick` 의 후보 설명 파일 (있으면 켜짐) |
 | `AW_PICK_KEYFILE` | `~/.config/agent-worker/typesafe-key` | `aw pick key` 가 키를 저장하는 파일 |
 | `AW_PICK_MIN_CONFIDENCE` | `0.5` | `aw pick` 이 띄우는 확신 하한 |
