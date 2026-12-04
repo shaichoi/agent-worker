@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.28.0
+AW_VERSION=0.28.1
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -3613,7 +3613,7 @@ cmd_list() {
   done
   case "$ls_limit" in '' | *[!0-9]*) [ -z "$ls_limit" ] || die "--limit 은 숫자입니다: $ls_limit" ;; esac
   # --tag 등의 값에 공백이 있으면 나뉘므로 막습니다 (꼬리표·상태·에이전트 이름에는 공백이 없음).
-  ls_rows=$(list_dirs | { if [ -n "$ls_name" ]; then while IFS= read -r d; do case "${d##*/}" in $ls_name) printf '%s\n' "$d" ;; esac; done; else cat; fi; } \
+  ls_rows=$(list_dirs | { if [ -n "$ls_name" ]; then while IFS= read -r d; do case "${d##*/}" in ($ls_name) printf '%s\n' "$d" ;; esac; done; else cat; fi; } \
     | eval "workers_scan $( [ "$as_json" -eq 1 ] && printf json || printf table ) $ls_f")
   # --limit N 은 가장 최근에 띄운 N 개 (최근 것부터). 없으면 이름 순.
   if [ -n "$ls_limit" ]; then ls_rows=$(printf '%s\n' "$ls_rows" | LC_ALL=C sort -t "$TAB" -k1,1nr | head -n "$ls_limit"); fi
