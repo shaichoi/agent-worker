@@ -118,7 +118,8 @@ cd agent-worker
 | `aw gateway [add\|key\|models\|rm] [이름]` | OpenGateway 등 [게이트웨이의 모델](#게이트웨이-aw-gateway)을 codex·claude 프로필로. 키 넣기/빼기 |
 | `aw setup` | 설치 점검 (터미널에서는 빠진 것마다 물어봄) |
 | `aw uninstall [--yes] [--dry-run]` | 워커 기록·설정·스킬·실행 파일을 모두 [제거](#제거) (터미널이면 한 번 물음) |
-| `aw version` | 버전 |
+| `aw version [--check [on\|off]]` | 버전, [새 판 확인](#새-버전-확인과-올리기-aw-update) (하루 한 번 뒤에서, 끄기 `--check off`) |
+| `aw update [-y] [--force]` | 새 판이면 한 번 묻고 공식 install.sh 로 올림 (`-y` 는 묻지 않음, 스킬도 새 판으로) |
 | `aw help [주제]` | 도움말. 주제: `agents` `defaults` `files` `limits` `peek` `brief` `pick` `models` `gateway` `resume` |
 
 `aw ls` 는 `aw list` 의 별칭입니다. `aw logs` 의 `-n` 기본값은 40줄입니다.
@@ -1485,6 +1486,28 @@ aw status job --json                        # 워커 하나 (객체). 그런 워
 - `aw profile -q --json` 도 같은 방식으로 빨라졌습니다(321개에서 2.3초 → 0.35초). `-q` 는 claude 의 `auth status`·agy 의
   `/usage` 를 묻지 않고 저장된 것만 봅니다.
 
+## 새 버전 확인과 올리기 (aw update)
+
+aw 는 하루 한 번, 사람이 보는 명령(`run` `list` `status` `peek` `help`)을 부를 때 GitHub 의 공식 `aw` 앞 2KB 만 받아
+판(`AW_VERSION`)을 읽어 둡니다. 뒤에서 하므로 명령은 기다리지 않고, 실패해도 조용히 넘어갑니다. 더 새 판이 있으면 오류
+출력에 한 줄 알립니다(알림도 하루 한 번, `--json` 출력에는 알리지 않음). 보내는 것은 그 파일을 받는 요청뿐입니다.
+
+```sh
+aw version                 # 지금 판 (새 판을 알고 있으면 함께)
+aw version --check         # 지금 바로 GitHub 에 물음
+aw update                  # 새 판이면 판과 바뀐 내용 주소를 보여 주고 올릴지 물음 (터미널이 아니면 묻지 않고 그만둠)
+aw update -y               # 묻지 않고 바로 올림: 공식 install.sh 로 지금 aw 가 있는 곳에 다시 깔고, 넣어 둔 스킬도 바꿈
+aw update --force          # 최신이어도 다시 깔기
+aw version --check off     # 끄기 (이 컴퓨터에 저장, 다시 켜기: --check on)
+export AW_UPDATE_CHECK=0   # 셸에서 끄기
+```
+
+받아 둔 결과는 `$AW_HOME/update`(물은 시각, 최신 판, 알린 시각)입니다. 묻는 간격은 `AW_UPDATE_EVERY`(초, 기본 86400).
+
+`aw update` 는 설치 방법(`curl -fsSL …/install.sh | sh`)과 같은 길입니다. PATH 의 `aw` 가 있는 곳(`--prefix`)에 다시 깔고,
+이미 넣어 둔 에이전트 스킬을 새 판으로 바꿉니다(터미널이 아니면 새로 넣지는 않음). 기본 옵션·지시문·워커 기록은
+그대로이고, 최신이면 아무것도 하지 않습니다. 에이전트는 사용자가 올리라고 할 때만 `aw update -y` 로 부릅니다(스킬에 적힘).
+
 ## 환경변수
 
 | 변수 | 기본값 | 쓰임 |
@@ -1507,6 +1530,8 @@ aw status job --json                        # 워커 하나 (객체). 그런 워
 | `AW_NO_BRIEF` | (없음) | `1` 이면 지시문을 붙이지 않음 |
 | `AW_NO_SAY` | (없음) | `1` 이면 claude 를 도는 중에 메시지를 받게 띄우지 않음 (`--no-say`) |
 | `AW_ACP` | `1` | `0` 이면 agy·devin 을 ACP 대신 `-p` 로 띄움 (`--no-acp` 와 같음) |
+| `AW_UPDATE_CHECK` | `1` | `0` 이면 [새 버전 확인](#새-버전-확인과-올리기-aw-update)을 하지 않음 (`aw version --check off` 는 이 컴퓨터에 저장) |
+| `AW_UPDATE_EVERY` / `AW_UPDATE_URL` / `AW_INSTALL_URL` | `86400` / GitHub 의 `aw` / GitHub 의 `install.sh` | 새 버전을 묻는 간격(초), 물을 주소, `aw update` 가 받을 설치 스크립트 |
 | `AW_TOKENS` | `~/.config/agent-worker/tokens` | claude 의 긴 토큰을 계정마다 두는 곳 (`aw profile token`) |
 | `AW_NO_TOKEN` | (없음) | `1` 이면 claude 워커에 저장한 긴 토큰을 넣지 않음 (`--no-token`) |
 | `AW_PICK` | `~/.config/agent-worker/pick` | `aw pick` 의 후보 설명 파일 (있으면 켜짐) |

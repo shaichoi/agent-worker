@@ -91,6 +91,8 @@ unset CLAUDE_CODE_OAUTH_TOKEN AW_NO_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_API_KEY
 export AW_TOKENS="$TMPROOT/tokens"
 # agy 는 기본이 ACP 지만, 대부분의 시험은 -p 만 아는 가짜 agy 를 씁니다. ACP 시험(30)은 따로 켭니다.
 export AW_ACP=0
+# 새 버전 확인은 GitHub 에 묻습니다. 시험은 끄고, 그 시험(36)만 로컬 파일로 켭니다.
+export AW_UPDATE_CHECK=0
 # 모델 목록도 이 컴퓨터의 codex 설정(~/.codex)을 읽지 않게 합니다 (그 시험은 따로 가짜를 둠).
 export CODEX_HOME="$TMPROOT/no-codex-home"
 # claude 프로필(aw run --profile, aw gateway)도 이 컴퓨터의 ~/.claude-profiles 를 건드리지 않게 합니다.
@@ -3330,6 +3332,37 @@ has_all "새 워커는 그동안의 일부터 확인하라는 지시와 흔적·
 check "앞 워커의 handed_to 는 새 워커로" hg4 "$(sed -n 's/^handed_to=//p' "$HH/workers/hg1/meta")"
 awh "$AW" rm hg4 >/dev/null 2>&1; awh "$AW" rm hg1 >/dev/null 2>&1
 awh "$AW" wait hc2 hr2 --timeout 10 >/dev/null 2>&1; awh "$AW" clean --all >/dev/null 2>&1
+
+head_ "36. 새 버전 확인 (하루 한 번 뒤에서, 끄기)"
+UH="$TMPROOT/uphome"; mkdir -p "$UH"; UA="$TMPROOT/aw-latest"
+printf '#!/bin/sh\n# 공식 aw 흉내\nAW_VERSION=99.0.0\n' > "$UA"
+awu() { env AW_HOME="$UH" AW_UPDATE_CHECK=1 AW_UPDATE_URL="file://$UA" XDG_CONFIG_HOME="$UH/cfg" "$@"; }
+awu "$AW" list >/dev/null 2>&1
+waitfor 25 grep -q '^latest=99.0.0' "$UH/update" && ok "뒤에서 받아 둠 (명령은 기다리지 않음)" || ng "새 버전을 받아 두지 못함: $(cat "$UH/update" 2>&1)"
+has "더 새 버전이면 한 줄 알림 (오류 출력)" "$(awu "$AW" list 2>&1 >/dev/null)" "새 버전 99.0.0 이 있습니다"
+hasnt "알림은 하루 한 번" "$(awu "$AW" list 2>&1 >/dev/null)" "새 버전"
+sed -i.bak '/^notified=/d' "$UH/update" 2>/dev/null || { grep -v '^notified=' "$UH/update" > "$UH/u2"; mv "$UH/u2" "$UH/update"; }
+hasnt "--json 에는 알리지 않음" "$(awu "$AW" list --json 2>&1 >/dev/null)" "새 버전"
+has "aw version 이 알려 줌" "$(awu "$AW" version 2>&1)" "새 버전 99.0.0"
+has "aw version --check 는 바로 물음" "$(awu "$AW" version --check 2>&1)" "새 버전 99.0.0 이 있습니다"
+has "끄기" "$(awu "$AW" version --check off 2>&1)" "껐습니다"
+rm -f "$UH/update"; awu "$AW" list >/dev/null 2>&1; sleep 1
+if [ -f "$UH/update" ]; then ng "껐는데도 물음"; else ok "끄면 묻지 않음 (aw version --check off)"; fi
+awu "$AW" version --check on >/dev/null 2>&1
+env AW_HOME="$UH" AW_UPDATE_CHECK=0 AW_UPDATE_URL="file://$UA" XDG_CONFIG_HOME="$UH/cfg" "$AW" list >/dev/null 2>&1; sleep 1
+if [ -f "$UH/update" ]; then ng "AW_UPDATE_CHECK=0 인데도 물음"; else ok "AW_UPDATE_CHECK=0 이면 묻지 않음"; fi
+printf '#!/bin/sh\nAW_VERSION=0.1.0\n' > "$UA"
+has "옛 판이면 최신이라고" "$(awu "$AW" version --check 2>&1)" "최신입니다"
+# aw update: 새 판이면 공식 install.sh 를 받아 지금 aw 가 있는 곳(--prefix)으로 돌림. 최신이면 아무것도 안 함
+UI="$TMPROOT/fake-install.sh"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s"\n' "$TMPROOT/install.args" > "$UI"
+awup() { env AW_HOME="$UH" AW_UPDATE_URL="file://$UA" AW_INSTALL_URL="file://$UI" AW_PREFIX="$TMPROOT/upbin" XDG_CONFIG_HOME="$UH/cfg" PATH=/usr/bin:/bin "$@"; }
+has "최신이면 깔지 않음" "$(awup "$AW" update 2>&1)" "최신입니다"
+if [ -f "$TMPROOT/install.args" ]; then ng "최신인데 설치 스크립트를 돌림"; else ok "최신이면 설치 스크립트를 안 돌림"; fi
+printf '#!/bin/sh\nAW_VERSION=99.0.0\n' > "$UA"
+has_all "새 판이어도 먼저 묻고, 터미널이 아니면 올리지 않음" "$(awup "$AW" update </dev/null 2>&1)" "→ 99.0.0" "aw update -y"
+if [ -f "$TMPROOT/install.args" ]; then ng "묻지 않고 설치 스크립트를 돌림"; else ok "-y 없이는 바로 깔지 않음"; fi
+has "-y 면 묻지 않고 바로 올림" "$(awup "$AW" update -y 2>&1)" "99.0.0 로 올립니다"
+check "지금 aw 가 있는 곳으로 설치" "--prefix $TMPROOT/upbin" "$(cat "$TMPROOT/install.args" 2>/dev/null)"
 
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

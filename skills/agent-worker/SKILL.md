@@ -5,7 +5,7 @@ license: MIT
 compatibility: PATH 에 aw 가 있어야 합니다 (POSIX 셸). 띄울 에이전트 CLI 는 각각 설치·로그인돼 있어야 합니다.
 metadata:
   author: shaichoi
-  version: "0.29.1"
+  version: "0.30.0"
   homepage: https://github.com/shaichoi/agent-worker
 ---
 
@@ -245,6 +245,8 @@ aw wait rv-codex rv-gemini --timeout 100
   잇는 `aw resume` 과 달리 긴 문맥을 버립니다. 새 워커 이름은 출력과 `aw status <앞 워커> --json` 의 `handed_to`.
   넘기는 대상은 사슬의 끝 워커입니다 (앞 워커를 주면 끝 워커를 알려 줌). 넘겨받은 쪽이 모두 지워졌을 때만 앞 워커를
   다시 넘기고, 그때 새 워커는 git 으로 그동안의 일부터 확인합니다.
+- **aw 가 "새 버전이 있습니다" 를 알리면** 사용자에게 그대로 전합니다. 올리는 것(`aw update`)은 사용자가 정하므로
+  사용자가 올리라고 할 때만 부릅니다. 그때는 `aw update -y` 입니다 (터미널이 없으면 묻지 못해 -y 없이는 올리지 않음).
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.

@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.29.1
+AW_VERSION=0.30.0
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -19,6 +19,10 @@ AW_CONFIG="${AW_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/contexts}
 AW_DEFAULTS="${AW_DEFAULTS:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/defaults}"
 AW_BRIEF="${AW_BRIEF:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/brief}"
 AW_PICK="${AW_PICK:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/pick}"
+# 새 버전 확인 (update_check): GitHub 의 공식 aw 첫 2KB 에서 AW_VERSION 만 읽습니다. 하루 한 번, 뒤에서.
+AW_UPDATE_URL="${AW_UPDATE_URL:-https://raw.githubusercontent.com/shaichoi/agent-worker/main/aw}"
+AW_UPDATE_OFF="${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/update-check.off"
+AW_INSTALL_URL="${AW_INSTALL_URL:-https://raw.githubusercontent.com/shaichoi/agent-worker/main/install.sh}"
 AW_PICK_KEYFILE="${AW_PICK_KEYFILE:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/typesafe-key}"
 # claude 의 긴 토큰(claude setup-token)을 계정마다 둡니다 (aw profile token). 파일 하나에 토큰 하나, 나만 읽기.
 AW_TOKENS="${AW_TOKENS:-${XDG_CONFIG_HOME:-$HOME/.config}/agent-worker/tokens}"
@@ -59,7 +63,7 @@ aw — 아무 CLI 명령이나 백그라운드 워커로 돌리고 추적합니�
   aw profile [add|login|rm|pool|use|set|token] [claude|codex|agy] [이름]   여러 계정: 목록·사용량, 계정 풀, 긴 토큰
   aw setup                             설치 점검 (터미널에서는 빠진 것마다 물어봄)
   aw uninstall [--yes] [--dry-run]     기록·설정·스킬·실행 파일을 모두 지움 (터미널이면 한 번 물음)
-  aw version | aw help [주제]
+  aw version [--check [on|off]] | aw update [-y] | aw help [주제]   판, 새 판 확인(끄기 --check off), 올리기
 
 전형적인 흐름
   aw run -n job -- claude -p --output-format stream-json --verbose "작업 내용"
@@ -388,7 +392,7 @@ agy 사용량: $AW_HOME/usage/agy, 계정마다 agy@<이름>   (aw profile 이 a
 환경변수: AW_HOME, AW_CONFIG, AW_DEFAULTS, AW_NO_DEFAULTS, AW_BRIEF, AW_NO_BRIEF, AW_NO_SAY, AW_ACP, AW_QUIET,
           AW_CLAUDE_PROFILE, AW_CODEX_PROFILE, AW_AGY_PROFILE, AW_PROFILES, CLAUDE_PROFILE_ROOT, CODEX_PROFILE_ROOT,
           AGY_PROFILE_ROOT, CLAUDE_PROFILE_SHARED, AW_CODEX_SHARED, AW_AGY_SHARED, AW_AGY_USAGE_TTL,
-          AW_TOKENS, AW_NO_TOKEN,
+          AW_TOKENS, AW_NO_TOKEN, AW_UPDATE_CHECK(0 이면 새 버전 확인 끔), AW_UPDATE_EVERY, AW_UPDATE_URL, AW_INSTALL_URL,
           AW_PICK, AW_PICK_KEYFILE, AW_PICK_MIN_CONFIDENCE, AW_PICK_FALLBACK, AW_PICK_WITHOUT,
           TYPESAFE_API_KEY (aw help pick)
 워커 안에서는 AW_WORKER 에 그 워커 이름이 들어 있습니다 (중첩 확인용).
@@ -1700,6 +1704,121 @@ ${ho_wt:+worktree=$ho_wt
   # 넘긴 때의 커밋: 다시 넘길 때 "그 뒤 생긴 커밋" 을 보여 주려고 (처음 넘길 때만)
   [ -n "$ho_head" ] && [ -z "$(meta_get "$ho_d" handoff_head)" ] && meta_set "$ho_d" handoff_head "$ho_head"
   return 0
+}
+
+# ---------------------------------------------------------------- 새 버전 확인
+
+# 아주 가볍게: 하루 한 번(AW_UPDATE_EVERY 초, 기본 86400) 뒤에서 curl 로 GitHub 의 aw 첫 2KB 만 받아 AW_VERSION 을
+# 읽어 둡니다($AW_HOME/update). 명령은 기다리지 않습니다. 더 새 버전이 있으면 사람용 명령(run, list, status, peek,
+# version, help)에서 오류 출력에 한 줄 알리고, 알림도 하루 한 번입니다. --json 출력에는 알리지 않습니다.
+# 끄기: AW_UPDATE_CHECK=0 (셸), 또는 aw version --check off (이 컴퓨터에 저장). 사용자 정보는 보내지 않습니다.
+update_enabled() {
+  [ "${AW_UPDATE_CHECK:-1}" != 0 ] && [ ! -f "$AW_UPDATE_OFF" ] && command -v curl >/dev/null 2>&1
+}
+# 점으로 나눈 판 비교: 첫째가 더 새것이면 0
+version_newer() { # <판1> <판2>
+  awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); k = (n > m ? n : m)
+    for (i = 1; i <= k; i++) { p = x[i] + 0; q = y[i] + 0; if (p > q) exit 0; if (p < q) exit 1 } exit 1 }'
+}
+update_fetch() { # 받아서 $AW_HOME/update 에 적음 (실패해도 조용히)
+  uf_v=$(curl -fsS --max-time 5 -r 0-2047 "$AW_UPDATE_URL" 2>/dev/null | sed -n 's/^AW_VERSION=//p' | head -1)
+  uf_n=$(sed -n 's/^notified=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+  # set -e 아래라 실패를 돌려주면 aw 가 그 자리에서 끝납니다. 확인은 늘 조용히 넘어가게 0 으로 끝냅니다.
+  if { printf 'checked=%s\n' "$(now)"; if [ -n "$uf_v" ]; then printf 'latest=%s\n' "$uf_v"; fi
+       if [ -n "$uf_n" ]; then printf 'notified=%s\n' "$uf_n"; fi; } > "$AW_HOME/update.$$" 2>/dev/null; then
+    mv "$AW_HOME/update.$$" "$AW_HOME/update" 2>/dev/null || :
+  fi
+  return 0
+}
+update_check() { # [알림 1/0]
+  update_enabled || return 0
+  uc_now=$(now); uc_every=${AW_UPDATE_EVERY:-86400}
+  uc_c=$(sed -n 's/^checked=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+  if [ -z "$uc_c" ] || [ $((uc_now - uc_c)) -ge "$uc_every" ]; then
+    # 뒤에서 받습니다. 표준 입출력을 끊어 두어야 $( aw … ) 로 부른 쪽이 기다리지 않습니다.
+    ( update_fetch ) </dev/null >/dev/null 2>&1 &
+  fi
+  [ "${1:-1}" = 1 ] || return 0
+  uc_l=$(sed -n 's/^latest=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+  { [ -n "$uc_l" ] && version_newer "$uc_l" "$AW_VERSION"; } || return 0
+  uc_n=$(sed -n 's/^notified=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+  if [ -n "$uc_n" ] && [ $((uc_now - uc_n)) -lt "$uc_every" ]; then return 0; fi
+  warn "aw: 새 버전 $uc_l 이 있습니다 (지금 $AW_VERSION). 올리기: aw update   알림 끄기: aw version --check off"
+  if { grep -v '^notified=' "$AW_HOME/update" 2>/dev/null || :; printf 'notified=%s\n' "$uc_now"; } > "$AW_HOME/update.n.$$" 2>/dev/null; then
+    mv "$AW_HOME/update.n.$$" "$AW_HOME/update" 2>/dev/null || :
+  fi
+  return 0
+}
+# aw update: GitHub 의 공식 install.sh 로 aw 를 새 판으로 바꿉니다 (설치 방법과 같은 길). 지금 쓰는 aw 가 있는 곳에
+# 다시 깔고, 이미 넣어 둔 에이전트 스킬도 새 판으로 바꿉니다 (터미널이 아니면 새로 넣지는 않음). 기본 옵션·지시문·워커
+# 기록은 그대로입니다. 최신이면 아무것도 하지 않습니다 (--force 면 다시 깜).
+# 바로 깔지 않고 한 번 묻습니다 (터미널이 아니면 묻지 못하니 알려만 주고 끝냄). -y 면 묻지 않고 바로 깝니다.
+cmd_update() {
+  ud_force=0; ud_yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --force) ud_force=1 ;;
+      -y | --yes) ud_yes=1 ;;
+      --check) cmd_version --check; return $? ;;
+      -h | --help) say "사용법: aw update [-y] [--force | --check]   GitHub 의 새 판으로 aw 와 에이전트 스킬을 바꿈 (최신이면 그대로)"
+                   say "  먼저 한 번 묻습니다. -y 면 묻지 않고 바로 올립니다."; return 0 ;;
+      *) die "aw update 가 모르는 옵션입니다: $1   (aw update --help)" ;;
+    esac
+    shift
+  done
+  command -v curl >/dev/null 2>&1 || die "curl 이 없어 받을 수 없습니다."
+  update_fetch
+  ud_l=$(sed -n 's/^latest=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+  [ -n "$ud_l" ] || die "GitHub 에서 판을 읽지 못했습니다: $AW_UPDATE_URL"
+  if [ "$ud_force" -eq 0 ] && ! version_newer "$ud_l" "$AW_VERSION"; then
+    say "aw $AW_VERSION — 최신입니다 (GitHub: $ud_l). 그래도 다시 깔려면: aw update --force"
+    return 0
+  fi
+  # 지금 PATH 의 aw 가 있는 곳에 다시 깝니다 (저장소에서 ./aw 로 불러도 설치된 쪽을 바꿈).
+  ud_bin=$(command -v aw 2>/dev/null || printf '')
+  case "$ud_bin" in /*) ud_prefix=${ud_bin%/*} ;; *) ud_prefix=${AW_PREFIX:-$HOME/.local/bin} ;; esac
+  if [ "$ud_yes" -eq 0 ]; then
+    say "aw $AW_VERSION → $ud_l ($(tilde "$ud_prefix")/aw, 넣어 둔 에이전트 스킬도 바뀜. 바뀐 내용: https://github.com/shaichoi/agent-worker/commits/main)"
+    if [ ! -t 0 ]; then
+      say "  터미널이 아니라 묻지 못해 올리지 않았습니다. 바로 올리려면: aw update -y"
+      return 0
+    fi
+    ask "올릴까요?" n || { say "그만둠"; return 0; }
+  fi
+  ud_t=$(mktemp "${TMPDIR:-/tmp}/aw-install.XXXXXX") || die "임시 파일을 만들 수 없습니다."
+  if ! curl -fsSL --max-time 60 "$AW_INSTALL_URL" -o "$ud_t" 2>/dev/null || [ ! -s "$ud_t" ]; then
+    rm -f "$ud_t"; die "설치 스크립트를 받지 못했습니다: $AW_INSTALL_URL"
+  fi
+  say "aw $AW_VERSION → $ud_l 로 올립니다 ($(tilde "$ud_prefix")/aw, 설치 스크립트: $AW_INSTALL_URL)"
+  ud_rc=0; sh "$ud_t" --prefix "$ud_prefix" </dev/null || ud_rc=$?
+  rm -f "$ud_t"
+  [ "$ud_rc" -eq 0 ] || die "설치가 실패했습니다 (코드 $ud_rc). 지금 판은 그대로입니다."
+  say "올렸습니다: $("$ud_prefix/aw" version 2>/dev/null | head -1)"
+}
+
+cmd_version() {
+  case "${1:-}" in
+    --check)
+      case "${2:-}" in
+        off) mkdir -p "$(dirname "$AW_UPDATE_OFF")" && : > "$AW_UPDATE_OFF" && say "새 버전 확인을 껐습니다 (다시 켜기: aw version --check on)"; return 0 ;;
+        on) rm -f "$AW_UPDATE_OFF"; say "새 버전 확인을 켰습니다 (하루 한 번, 뒤에서)"; [ "${AW_UPDATE_CHECK:-1}" = 0 ] && warn "  (셸의 AW_UPDATE_CHECK=0 이 먼저입니다)"; return 0 ;;
+        '') command -v curl >/dev/null 2>&1 || die "curl 이 없어 확인할 수 없습니다."
+            update_fetch
+            vc_l=$(sed -n 's/^latest=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+            [ -n "$vc_l" ] || die "GitHub 에서 판을 읽지 못했습니다: $AW_UPDATE_URL"
+            if version_newer "$vc_l" "$AW_VERSION"; then say "aw $AW_VERSION — 새 버전 $vc_l 이 있습니다. 올리기: aw update"
+            else say "aw $AW_VERSION — 최신입니다 (GitHub: $vc_l)"; fi
+            return 0 ;;
+        *) die "사용법: aw version [--check [on|off]]" ;;
+      esac ;;
+    '') say "aw $AW_VERSION"
+        if update_enabled; then
+          vc_l=$(sed -n 's/^latest=//p' "$AW_HOME/update" 2>/dev/null | head -1)
+          [ -n "$vc_l" ] && version_newer "$vc_l" "$AW_VERSION" && say "  새 버전 $vc_l 이 있습니다 (aw version --check)"
+        fi
+        return 0 ;;
+    *) die "사용법: aw version [--check [on|off]]" ;;
+  esac
 }
 
 # ---------------------------------------------------------------- 계정 (프로필)
@@ -7836,6 +7955,8 @@ aw wait rv-codex rv-gemini --timeout 100
   잇는 `aw resume` 과 달리 긴 문맥을 버립니다. 새 워커 이름은 출력과 `aw status <앞 워커> --json` 의 `handed_to`.
   넘기는 대상은 사슬의 끝 워커입니다 (앞 워커를 주면 끝 워커를 알려 줌). 넘겨받은 쪽이 모두 지워졌을 때만 앞 워커를
   다시 넘기고, 그때 새 워커는 git 으로 그동안의 일부터 확인합니다.
+- **aw 가 "새 버전이 있습니다" 를 알리면** 사용자에게 그대로 전합니다. 올리는 것(`aw update`)은 사용자가 정하므로
+  사용자가 올리라고 할 때만 부릅니다. 그때는 `aw update -y` 입니다 (터미널이 없으면 묻지 못해 -y 없이는 올리지 않음).
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.
@@ -7865,6 +7986,12 @@ SKILL
 
 [ $# -gt 0 ] || { usage; exit 1; }
 sub=$1; shift
+# 새 버전 확인 (하루 한 번 뒤에서). 사람이 보는 명령에서만 알리고 --json 이면 알리지 않습니다.
+case "$sub" in
+  run | list | ls | status | peek | help | --help | -h)
+    case " $* " in *' --json '*) update_check 0 ;; *) update_check 1 ;; esac ;;
+  version | --version | -v) update_check 0 ;;
+esac
 case "$sub" in
   run)     cmd_run "$@" ;;
   list|ls) cmd_list "$@" ;;
@@ -7892,7 +8019,8 @@ case "$sub" in
   gateway) cmd_gateway "$@" ;;
   profile) cmd_profile "$@" ;;
   uninstall) cmd_uninstall "$@" ;;
-  version|--version|-v) say "aw $AW_VERSION" ;;
+  version|--version|-v) cmd_version "$@" ;;
+  update)  cmd_update "$@" ;;
   help|--help|-h) help_topic "${1:-}" ;;
   *) die "알 수 없는 명령: $sub   (aw help)" ;;
 esac
