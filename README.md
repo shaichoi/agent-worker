@@ -104,6 +104,7 @@ cd agent-worker
 | `aw resume --list [-d 경로] [--json]` | 이어할 만한 워커: 모델·수준, 캐시가 살아 있을지, 문맥 크기, 작업 첫 줄 |
 | `aw wait <이름...> [--timeout N] [--idle N]` | 끝날 때까지 대기 (실패면 0이 아닌 코드). `--idle` 은 [조용함](#조용할-때-생각-중인가-멈췄나) 알림 |
 | `aw say <이름> [--now\|--interrupt] -- '메시지'` | 도는 claude·agy·devin·codex 워커에 [같은 세션으로 메시지](#도는-중에-메시지-넣기-aw-say)를 넣음 |
+| `aw handoff <이름> [--to 에이전트[:모델[@수준]]] [-n 새이름]` | 같은 폴더·worktree 에서 [새 세션의 워커로 교체](#워커-교체-aw-handoff) (인계 메모를 넘김) |
 | `aw stop <이름...>` | 프로세스 그룹째 종료 |
 | `aw rm <이름...>` / `aw clean [--all]` | 기록 정리 (worktree 도 함께) |
 | `aw prune [--dry-run]` | 프로세스가 사라진 워커(`lost`)만 정리. 그룹에 산 것이 있거나 worktree 에 변경이 있으면 남김 |
@@ -181,6 +182,37 @@ aw run -n featB -w feat/b -- claude -p "B 기능 구현"
 
 각 워커는 `<저장소>/.aw-worktrees/<이름>`에서 새 브랜치로 돌고, `aw rm`이 worktree까지 정리합니다.
 `aw`가 만든 worktree만 지우고 사용자가 만든 것은 건드리지 않습니다.
+
+## 워커 교체 (aw handoff)
+
+워커를 새 세션의 워커로 바꿉니다. worktree·브랜치·고치던 파일은 그대로 두고 에이전트(또는 같은 에이전트의 새 세션)만
+바꿉니다. 대화가 너무 길어 도구를 부를 때마다 긴 문맥을 다시 읽느라 한도를 빨리 쓰거나, 한도에 걸렸거나, 다른
+에이전트로 넘기고 싶을 때 씁니다. 같은 세션을 잇는 `aw resume` 과 달리 긴 문맥은 버리고 저장소와 인계 메모로 넘깁니다.
+여러 에이전트로 큰 일을 나눠 한 사례(Project Neumann: 문맥 50만 토큰을 넘긴 세션은 커밋하고 15줄 인계 메모를 쓰게 한 뒤
+새 세션에 넘김, Claude 가 한도에 닿자 Codex 가 넘겨받음)를 참고했습니다.
+
+```sh
+aw handoff job                         # 같은 에이전트의 새 세션으로 (이름은 job-h1)
+aw handoff job --to codex              # codex 로
+aw handoff job --to claude:claude-opus-5-5@xhigh -n job-claude
+aw handoff job --no-ask                # 앞 워커에게 묻지 않고 aw 가 쓴 메모만
+```
+
+1. **인계 메모**(앞 워커 폴더의 `handoff.md`)를 만듭니다. aw 가 원래 작업(이어 온 사슬의 처음 작업과 그 뒤 준 지시),
+   폴더·브랜치, git 상태(커밋 안 된 변경, 바뀐 양, 최근 커밋), 앞 워커의 마지막 답과 끝난 사유를 적습니다.
+2. **앞 워커가 아직 답할 수 있으면** 지금 하던 일을 멈추고 커밋한 뒤 15줄 인계 메모(끝낸 것·남은 것·조심할 것·확인할
+   테스트)를 마지막 답으로 쓰게 해 덧붙입니다. 도는 중이면 `aw say --interrupt`, 끝났으면 `aw resume`(`<이름>-note1`)으로
+   묻습니다. **한도에 걸려 끝났으면 묻지 않습니다**(그 계정으로는 답할 수 없음). `--wait 초`(기본 600) 안에 못 쓰면 멈추고
+   aw 가 쓴 메모만 씁니다. 도는 중에 메시지를 못 받는 워커는 멈춘 뒤 이어서 묻습니다.
+3. **앞 워커가 확실히 끝난 뒤** 같은 폴더(`-d`, worktree 를 새로 만들지 않음)에서 새 워커를 띄웁니다. 명령은 그
+   에이전트의 정석 호출이고 이어하기 옵션 없이 새 세션입니다. 프롬프트는 "이어받는다" 는 안내와 인계 메모입니다.
+4. **worktree 의 주인을 새 워커로** 옮깁니다. 앞 워커를 `aw rm` 해도 worktree 는 남고, 마지막 주인을 지울 때 지워집니다.
+   넘겨받은 워커를 또 넘기면 원래 작업만 다시 적어(`task.txt`) 메모가 겹겹이 쌓이지 않습니다.
+
+- run 옵션 일부를 받습니다: `--profile`, `-e`, `--tag`, `--no-defaults`, `--no-brief`, `--no-acp`, `--no-say`, `--no-token`.
+- 기계로: `aw status <새 워커> --json` 의 `handed_from`, 앞 워커의 `handed_to`. 한 번 넘긴 워커는 다시 넘기지 않습니다.
+  종료 코드는 0 띄움, 4 그런 워커 없음, 1 그 밖. 새 워커를 못 띄우면 메모 경로와 다시 띄울 명령을 알려 줍니다.
+- 언제 넘길지는 부르는 쪽이 정합니다. 한도는 `limit`·`reason`·`resets_at`, 문맥 크기는 `aw resume --list` 가 보여 줍니다.
 
 ## 도는 중에 메시지 넣기 (aw say)
 
@@ -1404,6 +1436,7 @@ mytool 128000
 | `say.sh`, `tailpid`, `inbox.closed` | (`aw say`) 일을 마치면 입력을 닫는 감시, inbox 를 따라가는 `tail`, 닫았다는 표시 |
 | `fallback.sh`, `out.model`, `err.model` | `aw pick` 이 고른 모델이 거부될 때 대신 돌리는 스크립트와 첫 시도의 출력 |
 | `acp.sh`, `acp.conf`, `acp.prompt` | (ACP 워커) ACP 클라이언트, 그 설정(세션·모델·수준), JSON 문자열로 바꾼 첫 프롬프트. `inbox` 는 에이전트에 보낸 요청들 |
+| `handoff.md`, `handoff.prompt`, `task.txt` | (`aw handoff`) 인계 메모, 새 워커에 넣은 프롬프트, 넘겨받은 워커의 원래 작업 |
 | `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
 | `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
@@ -1431,7 +1464,7 @@ aw status job --json                        # 워커 하나 (객체). 그런 워
 | `name` `state` `dir` `cmd` `session` | 이름, 상태(`running` `done` `failed` `stopped` `lost`), 작업 폴더, 명령, 세션 ID |
 | `exit` `started` `finished` `elapsed` | 종료 코드(문자열, 없으면 `""`), 띄운 시각(epoch), 끝난 시각(문자열), 경과(초) |
 | `agent` `model` `effort` `profile` | 에이전트, 붙은 모델·수준(기본 옵션 포함), 계정 |
-| `tag` `worktree` `branch` `acp` `resumed_from` `fork_of` | 꼬리표, worktree, ACP 로 띄웠는지, 이은·갈라진 원래 워커 |
+| `tag` `worktree` `branch` `acp` `resumed_from` `fork_of` `handed_from` `handed_to` | 꼬리표, worktree, ACP 로 띄웠는지, 이은·갈라진 원래 워커, [넘긴·넘겨받은](#워커-교체-aw-handoff) 워커 |
 | `limit` | 한도에 걸려 끝났는지 (`true`/`false`, 아직 모르면 `null`) |
 | `reason` | 끝난 사유: `limit`, `exit`(0 아닌 코드), `stopped`, `lost`, kiro-cli 의 `model_refused`·`tools_denied`·`agent_error`, ACP 판정 `acp_error`·`acp_timeout`·`acp_cancelled`·`acp_refusal`·`acp_none`. 성공·도는 중이면 `null` |
 | `resets_at` | 한도가 풀리는 시각(epoch, 모르면 `null`). agy 는 오류의 "Resets in …"(없으면 그 계정의 `/usage`), claude·codex 는 워커 출력의 다 쓴 한도 창 |

@@ -3256,5 +3256,64 @@ awc "$AW" run -n cx2 --no-say -- codex exec --json x >/dev/null 2>&1
 if [ -d "$CH/workers/cx2/chain.q" ]; then ng "--no-say 인데 받을 준비를 함"; else ok "--no-say 면 받지 않음"; fi
 awc "$AW" clean --all >/dev/null 2>&1
 
+head_ "35. 워커 교체 (aw handoff: 같은 폴더·worktree 에서 새 세션의 워커로)"
+HB="$TMPROOT/hobin"; HH="$TMPROOT/hohome"; HR="$TMPROOT/horepo"; HL="$TMPROOT/ho.log"; mkdir -p "$HB" "$HR"
+( cd "$HR" && git init -q && echo base > a.txt && git add a.txt && git -c user.email=x@y -c user.name=x commit -qm base )
+# 한도에 걸려 끝나는 agy (-p), 이어하기를 아는 codex (resume <ID> 면 그 세션, SLOW 면 오래 돎, 표준 입력 '-' 는 기록)
+cat > "$HB/agy" <<'FAKE'
+#!/bin/sh
+printf 'agy %s\n' "$*" >> "$HO_LOG"
+echo 새 줄 >> b.txt
+echo 'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429} Resets in 1h0m0s.' >&2
+exit 3
+FAKE
+cat > "$HB/codex" <<'FAKE'
+#!/bin/sh
+printf 'codex %s\n' "$*" >> "$HO_LOG"
+[ "${1:-}" = exec ] || exit 0; shift
+tid=t-$$; p=''
+while [ $# -gt 0 ]; do
+  case "$1" in resume) tid=$2; shift ;; --model | -m | -c | --sandbox) shift ;; -) p=$(cat); cp /dev/null "$HO_LOG.stdin"; printf '%s' "$p" > "$HO_LOG.stdin" ;; -*) ;; *) p=$1 ;; esac
+  shift
+done
+printf '{"type":"thread.started","thread_id":"%s"}\n' "$tid"
+case "$p" in *SLOW*) trap 'exit 143' TERM; i=0; while [ $i -lt 20 ]; do sleep 1; i=$((i+1)); done ;; esac
+printf '{"type":"item.completed","item":{"type":"agent_message","text":"메모:%s"}}\n{"type":"turn.completed"}\n' "$(printf '%s' "$p" | head -c 20)"
+FAKE
+chmod +x "$HB/agy" "$HB/codex"
+awh() { env AW_HOME="$HH" PATH="$HB:$PATH" AW_DEFAULTS="$NO_DEFAULTS" AW_BRIEF="$TMPROOT/no-brief" AW_ACP=0 HO_LOG="$HL" "$@"; }
+: > "$HL"
+awh "$AW" run -n ho1 -d "$HR" -w feat/ho -- agy -p='README 를 고쳐 줘' >/dev/null 2>&1; awh "$AW" wait ho1 --timeout 10 >/dev/null 2>&1
+: > "$HL"
+out=$(awh "$AW" handoff ho1 --to codex:m2@high -n ho2 2>&1); rc=$?
+check "한도에 걸린 워커에서 다른 에이전트로 넘김" 0 "$rc"
+has_all "한도면 앞 워커에게 묻지 않고, 같은 worktree 에서 띄움" "$out" "한도에 걸려 끝남" "넘김: ho1 → ho2" ".aw-worktrees/ho1"
+awh "$AW" wait ho2 --timeout 10 >/dev/null 2>&1
+check "앞 워커(agy)는 다시 부르지 않고, 새 워커는 새 세션 (resume 없이 모델과 표준 입력)" "codex exec --json --model m2 -c model_reasoning_effort=high -" "$(cat "$HL")"
+has_all "인계 메모: 원래 작업, 브랜치, 커밋 안 된 변경" "$(cat "$HL.stdin")" "이어받습니다" "README 를 고쳐 줘" "브랜치: feat/ho" "?? b.txt"
+if command -v python3 >/dev/null 2>&1; then
+  check "JSON: 넘긴 관계와 worktree 주인" "ho2 | ho1 feat/ho" "$(awh "$AW" status ho1 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_to"], end=" | ")'; awh "$AW" status ho2 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_from"], d["branch"])')"
+fi
+has "한 번 넘긴 워커는 다시 넘기지 않음" "$(awh "$AW" handoff ho1 2>&1)" "이미 ho2 에게 넘겼습니다"
+awh "$AW" rm ho1 >/dev/null 2>&1
+if [ -d "$HR/.aw-worktrees/ho1" ]; then ok "앞 워커를 지워도 worktree 는 남음"; else ng "앞 워커를 지우니 worktree 가 사라짐"; fi
+# 넘겨받은 워커를 또 넘기면 원래 작업만 (메모가 겹겹이 쌓이지 않음)
+awh "$AW" handoff ho2 --no-ask -n ho3 >/dev/null 2>&1; awh "$AW" wait ho3 --timeout 10 >/dev/null 2>&1
+check "다시 넘겨도 원래 작업은 처음 것 하나" 1 "$(grep -c '^README 를 고쳐 줘$' "$HH/workers/ho2/handoff.md")"
+awh "$AW" rm ho2 >/dev/null 2>&1; awh "$AW" rm ho3 >/dev/null 2>&1
+if [ -d "$HR/.aw-worktrees/ho1" ]; then ng "마지막 주인을 지웠는데 worktree 가 남음"; else ok "마지막 주인을 지우면 worktree 도 지움"; fi
+# 끝난 워커(한도 아님)는 같은 세션을 이어 메모를 받고, 도는 워커는 끊고 받음
+: > "$HL"
+awh "$AW" run -n hc1 -d "$HR" -- codex exec --json 첫작업 >/dev/null 2>&1; awh "$AW" wait hc1 --timeout 10 >/dev/null 2>&1
+out=$(awh "$AW" handoff hc1 -n hc2 2>&1); awh "$AW" wait hc2 --timeout 10 >/dev/null 2>&1
+has_all "끝난 워커는 이어서 메모를 받음" "$out$(cat "$HH/workers/hc1/handoff.md")" "같은 세션을 이어" "## 앞 워커의 인계 메모" "메모:"
+awh "$AW" run -n hr1 -d "$HR" -- codex exec --json 'SLOW 일' >/dev/null 2>&1; sleep 1
+st=$(date +%s); out=$(awh "$AW" handoff hr1 -n hr2 2>&1); el=$(( $(date +%s) - st ))
+has_all "도는 워커는 끊고 메모를 받은 뒤 넘김" "$out" "aw say --interrupt" "넘김: hr1 → hr2"
+if [ "$el" -lt 10 ]; then ok "도는 워커 넘기기가 바로 됨 (${el}초)"; else ng "도는 워커 넘기기가 ${el}초"; fi
+check "새 워커를 띄울 때 앞 워커는 끝나 있음" done "$(awh "$AW" status hr1 --json | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
+awh "$AW" handoff nope >/dev/null 2>&1; check "없는 워커는 코드 4" 4 "$?"
+awh "$AW" wait hc2 hr2 --timeout 10 >/dev/null 2>&1; awh "$AW" clean --all >/dev/null 2>&1
+
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
