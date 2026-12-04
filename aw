@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.29.0
+AW_VERSION=0.29.1
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -370,6 +370,7 @@ T
                                       inbox 는 agy 에 보낸 요청들 (첫 줄 initialize)
   chain.q, chain.n, chain.pid         (codex) aw say 로 받아 둔 메시지들, 받은 수, 지금 도는 codex 의 pid
   handoff.md, handoff.prompt          (aw handoff) 인계 메모와 새 워커에 넣은 프롬프트 (넘긴 워커 폴더)
+  handoff.gone.<이름>.md, handoff.N.md (aw handoff) 지워진 넘겨받은 워커의 흔적, 다시 넘기기 전의 인계 메모
   task.txt                            (aw handoff) 넘겨받은 워커의 원래 작업 (또 넘길 때 메모가 겹치지 않게)
   acp.session, acp.ready, acp.exit    (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시, 판정 ("코드 사유").
                                       meta 의 acp_result 에 사유 (end_turn, error, refusal, none: 판정 없이 끝남)
@@ -1451,6 +1452,64 @@ final_answer() { # <워커디렉터리>
   return 0
 }
 
+# meta 의 한 키를 바꿉니다 (meta_get 은 첫 줄을 읽어서, 덧붙이면 옛 값이 그대로 읽힘). 빈 값이면 그 키를 지웁니다.
+meta_set() { # <워커디렉터리> <키> [값]
+  ms_f="$1/meta"; ms_t="$ms_f.tmp.$$"
+  { grep -v "^$2=" "$ms_f" 2>/dev/null || :; [ -n "${3:-}" ] && printf '%s=%s\n' "$2" "$3"; } > "$ms_t" && mv "$ms_t" "$ms_f"
+}
+
+# 넘겨받은 워커를 지울 때(aw rm·clean·prune) 앞 워커 폴더에 그 흔적을 남깁니다 (handoff.gone.<이름>.md).
+# 그 뒤 앞 워커를 다시 넘길 때(aw handoff) 새 워커가 그동안의 일을 알 수 있게 합니다.
+handoff_tombstone() { # <지울 워커디렉터리>
+  ht_d=$1; ht_from=$(meta_get "$ht_d" handed_from); [ -n "$ht_from" ] || return 0
+  # 넘겨준 워커도 이미 지워졌으면 사슬의 처음 워커(handoff_root)에 남깁니다.
+  ht_p=$(wdir "$ht_from"); [ -d "$ht_p" ] || ht_p=$(wdir "$(meta_get "$ht_d" handoff_root)")
+  [ -d "$ht_p" ] || return 0
+  ht_n=${ht_d##*/}; ht_wt=$(meta_get "$ht_d" worktree)
+  [ -n "$(meta_get "$ht_d" worktree_moved_to)" ] && ht_wt=''
+  {
+    printf '# 넘겨받았던 워커 %s 의 흔적 (%s 에 지움)
+
+' "$ht_n" "$(date '+%Y-%m-%d %H:%M')"
+    printf -- '- 명령: %s
+' "$(meta_get "$ht_d" cmdline | cut -c1-100)"
+    printf -- '- 상태: %s, 종료 코드 %s
+' "$(state_of "$ht_d")" "$(cat "$ht_d/exit" 2>/dev/null || printf '없음')"
+    [ -n "$(fail_reason_text "$ht_d")" ] && printf -- '- 끝난 사유: %s
+' "$(fail_reason_text "$ht_d")"
+    [ -n "$(session_of "$ht_d")" ] && printf -- '- 세션: %s
+' "$(session_of "$ht_d")"
+    [ -n "$(meta_get "$ht_d" handed_to)" ] && printf -- '- 이 워커가 또 넘김: %s
+' "$(meta_get "$ht_d" handed_to)"
+    [ -n "$ht_wt" ] && printf -- '- worktree %s 를 같이 지웠습니다 (커밋 안 된 변경은 사라짐, 브랜치 %s 의 커밋은 남음)
+' "$ht_wt" "$(meta_get "$ht_d" branch)"
+    ht_a=$(final_answer "$ht_d" 2>/dev/null | tail -40)
+    [ -n "$ht_a" ] && printf '
+## 마지막 답 (끝 40줄)
+
+%s
+' "$ht_a"
+  } > "$ht_p/handoff.gone.$ht_n.md" 2>/dev/null || :
+}
+
+# 넘긴 사슬을 따라가 지금 일을 가진 워커를 찾습니다 (handed_to, 지워진 워커는 남긴 흔적으로 건너뜀).
+#   holder<TAB>이름   그 워커가 일을 가짐 (더 넘기지 않음)
+#   broken<TAB>이름   사슬이 끊김: 그 워커가 넘긴 쪽이 지워졌고 더 이어진 워커도 없음 → 그 워커에서 다시 넘김
+handoff_holder() { # <워커 이름>
+  hh_n=$1; hh_i=0
+  while [ "$hh_i" -lt 50 ]; do
+    hh_i=$((hh_i + 1))
+    hh_d=$(wdir "$hh_n")
+    hh_to=$(meta_get "$hh_d" handed_to); [ -n "$hh_to" ] || { printf 'holder\t%s' "$hh_n"; return 0; }
+    if [ -d "$(wdir "$hh_to")" ]; then hh_n=$hh_to; continue; fi
+    # 넘겨받은 워커가 지워졌으면, 그 워커가 또 넘긴 곳을 흔적에서 찾습니다.
+    hh_next=$(sed -n 's/^- 이 워커가 또 넘김: //p' "$hh_d/handoff.gone.$hh_to.md" 2>/dev/null | head -1)
+    if [ -n "$hh_next" ] && [ -d "$(wdir "$hh_next")" ]; then hh_n=$hh_next; continue; fi
+    printf 'broken\t%s' "$hh_n"; return 0
+  done
+  printf 'broken\t%s' "$hh_n"
+}
+
 HANDOFF_ASK='이 작업을 다른 워커에게 넘깁니다. 하던 일을 지금 멈추고, 커밋할 수 있으면 지금까지 한 것을 커밋하세요. 그다음 마지막 답으로 15줄 이내의 인계 메모만 쓰세요: 끝낸 것 / 남은 것 / 조심할 것 / 확인할 테스트. 다른 말은 쓰지 마세요.'
 
 handoff_usage() {
@@ -1467,6 +1526,10 @@ handoff_usage() {
   3. 앞 워커가 확실히 끝난 뒤, 같은 폴더에서 새 워커를 띄웁니다. 프롬프트는 "이어받는다" 는 안내와 인계 메모입니다.
      --to 를 안 주면 같은 에이전트의 새 세션입니다. 모델은 --to codex:gpt-6.2-sol@high 처럼 줍니다.
   4. worktree 의 주인을 새 워커로 옮깁니다. 앞 워커를 aw rm 해도 worktree 는 남고, 새 워커를 지울 때 지워집니다.
+한 번 넘긴 워커는 다시 넘기지 않고, 지금 일을 가진 워커(넘긴 사슬의 끝)를 알려 줍니다. 다만 넘겨받은 쪽이 모두
+지워졌으면(aw rm·clean, 재부팅 뒤 prune) 다시 넘길 수 있습니다. 지울 때 남긴 흔적(handoff.gone.<이름>.md: 상태, 사유,
+마지막 답, 세션)과 처음 넘긴 뒤 생긴 커밋, 처음 인계 메모를 넣고, 새 워커에게 git 으로 그동안의 일부터 확인하게 합니다.
+worktree 가 같이 지워졌으면 브랜치에서 같은 자리에 다시 만듭니다 (커밋 안 됐던 변경은 없음).
 run 옵션: --profile, -e K=V, --tag, --no-defaults, --no-brief, --no-acp, --no-say, --no-token (aw run 과 같음)
 기계로: aw status <새 워커> --json 의 handed_from, 앞 워커의 handed_to. 종료 코드: 0 띄움, 4 그런 워커 없음, 1 그 밖
 U
@@ -1492,8 +1555,29 @@ cmd_handoff() {
     esac
   done
   case "$ho_wait" in '' | *[!0-9]*) die "--wait 은 초(숫자)입니다: $ho_wait" ;; esac
-  [ -z "$(meta_get "$ho_d" handed_to)" ] || die "$ho_src 는 이미 $(meta_get "$ho_d" handed_to) 에게 넘겼습니다."
+  # 이미 넘긴 워커는 넘기지 않습니다 (같은 worktree 에 두 워커가 돌게 됨). 다만 넘겨받은 쪽이 지워졌으면
+  # (aw rm·clean, 재부팅 뒤 prune) 다시 넘길 수 있고, 새 워커가 그동안의 일부터 파악하게 합니다 (ho_regain).
+  ho_regain=''; ho_prev=$(meta_get "$ho_d" handed_to)
+  if [ -n "$ho_prev" ]; then
+    ho_hold=$(handoff_holder "$ho_src"); ho_hn=${ho_hold#*"$TAB"}
+    case "$ho_hold" in
+      holder*) die "$ho_src 의 일은 지금 $ho_hn 가 가지고 있습니다 (넘긴 사슬의 끝). 넘기려면: aw handoff $ho_hn" ;;
+      *) [ "$ho_hn" = "$ho_src" ] || die "$ho_src 뒤로 $ho_hn 까지 이어졌다가 끊겼습니다. 그 기록이 가장 최근이니 다시 넘기려면: aw handoff $ho_hn" ;;
+    esac
+    ho_regain=$ho_prev
+    say "$ho_src: 넘겨받았던 $ho_prev 가 지워져 다시 넘깁니다. 새 워커가 그동안의 일부터 확인하게 합니다."
+  fi
   ho_dir=$(meta_get "$ho_d" dir)
+  # 다시 넘길 때 worktree 가 같이 지워졌으면 브랜치에서 같은 자리에 다시 만듭니다 (커밋은 브랜치에 남아 있음).
+  ho_wt0=$(meta_get "$ho_d" worktree); ho_br0=$(meta_get "$ho_d" branch)
+  if [ -n "$ho_regain" ] && [ -n "$ho_wt0" ] && [ "$ho_dir" = "$ho_wt0" ] && [ ! -d "$ho_dir" ]; then
+    ho_top=${ho_wt0%/.aw-worktrees/*}
+    [ -n "$ho_br0" ] && git -C "$ho_top" rev-parse --verify -q "refs/heads/$ho_br0" >/dev/null 2>&1 \
+      || die "worktree 와 브랜치(${ho_br0:-?})가 모두 없어 이을 수 없습니다: $ho_wt0"
+    git -C "$ho_top" worktree prune >/dev/null 2>&1 || :
+    git -C "$ho_top" worktree add "$ho_wt0" "$ho_br0" >/dev/null 2>&1 || die "worktree 를 다시 만들지 못했습니다: $ho_wt0 (브랜치 $ho_br0)"
+    say "  (worktree 를 브랜치 $ho_br0 에서 다시 만들었습니다: $(tilde "$ho_wt0"). 커밋 안 됐던 변경은 없습니다)"
+  fi
   [ -n "$ho_dir" ] && [ -d "$ho_dir" ] || die "$ho_src 의 폴더가 없습니다: ${ho_dir:-?}"
   ho_oag=$(agent_of "$ho_d")
   # 새 에이전트와 모델: --to 에이전트[:모델[@수준]]. 없으면 같은 에이전트, 그 기본 모델.
@@ -1516,6 +1600,7 @@ cmd_handoff() {
   ho_st=$(state_of "$ho_d")
   ho_lim=''; [ "$ho_st" = running ] || ho_lim=$(limit_hit "$ho_d" 2>/dev/null || printf '')
   if [ "$ho_ask" -eq 0 ]; then ho_why='--no-ask'
+  elif [ -n "$ho_regain" ]; then ho_why="앞 워커는 $ho_regain 에게 넘긴 뒤의 일을 모름"
   elif [ -n "$ho_lim" ]; then ho_why="한도에 걸려 끝남 ($ho_lim)"
   elif [ "$ho_st" = running ] && { [ -f "$ho_d/inbox" ] || [ -d "$ho_d/chain.q" ] || [ "$(meta_get "$ho_d" acp)" = 1 ]; }; then
     say "$ho_src: 하던 일을 멈추고 커밋한 뒤 인계 메모를 쓰게 합니다 (aw say --interrupt, 최대 ${ho_wait}초)"
@@ -1546,6 +1631,11 @@ cmd_handoff() {
   # 1. aw 가 쓰는 인계 메모 (앞 워커 폴더의 handoff.md). 처음 작업은 따로 task.txt 로도 둡니다.
   ho_task=$(task_text "$ho_d")
   ho_note="$ho_d/handoff.md"
+  ho_old=''
+  if [ -n "$ho_regain" ] && [ -f "$ho_note" ]; then
+    ho_k=1; while [ -f "$ho_d/handoff.$ho_k.md" ]; do ho_k=$((ho_k + 1)); done
+    ho_old="$ho_d/handoff.$ho_k.md"; mv "$ho_note" "$ho_old"
+  fi
   {
     printf '# 인계 메모 (aw handoff %s → %s, %s)\n\n' "$ho_src" "$ho_new" "$(date '+%Y-%m-%d %H:%M')"
     printf -- '- 앞 워커: %s (%s, %s, 종료 코드 %s)\n' "$ho_src" "$(meta_get "$ho_d" cmdline | cut -c1-80)" "$(state_of "$ho_d")" "$(cat "$ho_d/exit" 2>/dev/null || printf '?')"
@@ -1554,6 +1644,15 @@ cmd_handoff() {
     printf -- '- 폴더: %s\n' "$ho_dir"
     [ "$ho_git" -eq 1 ] && printf -- '- 브랜치: %s\n' "$(git -C "$ho_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || printf '?')"
     printf '\n## 원래 작업\n\n%s\n' "$ho_task"
+    if [ -n "$ho_regain" ]; then
+      printf '\n## 다시 넘기는 것입니다\n\n이 일은 전에 %s 에게 넘겼는데, 그 워커의 기록이 지워졌습니다. 그동안 한 일은 아래 흔적과 git 기록으로만 알 수 있습니다.\n' "$ho_regain"
+      for ho_g in "$ho_d"/handoff.gone.*.md; do [ -f "$ho_g" ] && { printf '\n'; sed 's/^# /### /' "$ho_g"; }; done
+      ho_h0=$(meta_get "$ho_d" handoff_head)
+      if [ "$ho_git" -eq 1 ] && [ -n "$ho_h0" ]; then
+        printf '\n처음 넘긴 뒤 생긴 커밋 (git log %s..HEAD):\n```\n%s\n```\n' "$ho_h0" "$(git -C "$ho_dir" log --oneline "$ho_h0..HEAD" 2>/dev/null | head -40)"
+      fi
+      [ -n "$ho_old" ] && printf '\n### 처음 넘길 때의 인계 메모\n\n%s\n' "$(sed 's/^#/###/' "$ho_old")"
+    fi
     if [ -n "$ho_memo" ]; then printf '\n## 앞 워커의 인계 메모\n\n%s\n' "$ho_memo"; fi
     if [ "$ho_git" -eq 1 ]; then
       printf '\n## 지금 저장소 상태\n\n바뀌었지만 커밋 안 된 것 (git status --short):\n```\n%s\n```\n' "$(git -C "$ho_dir" status --short 2>/dev/null | head -40)"
@@ -1565,18 +1664,26 @@ cmd_handoff() {
   } > "$ho_note"
   ho_pf="$ho_d/handoff.prompt"
   {
-    printf '다른 워커가 하던 작업을 이어받습니다. 아래 인계 메모를 먼저 읽고, 이 폴더의 지금 상태(커밋 안 된 변경도 앞 워커가 한 것)에서 이어서 끝내세요. 이미 된 것은 다시 하지 마세요.\n\n'
+    if [ -n "$ho_regain" ]; then
+      printf '다른 워커들이 하던 작업을 이어받습니다. 마지막으로 일하던 워커(%s)의 기록이 지워져, 그동안 한 일을 정확히 모릅니다. 시작하기 전에 git log·git status·git diff 로 지금 상태를 먼저 확인하고, 아래 인계 메모(처음 넘길 때의 것과 지워진 워커의 흔적)와 견줘 끝난 것과 남은 것을 정리한 뒤 이어서 끝내세요. 이미 된 것은 다시 하지 마세요.\n\n' "$ho_regain"
+    else
+      printf '다른 워커가 하던 작업을 이어받습니다. 아래 인계 메모를 먼저 읽고, 이 폴더의 지금 상태(커밋 안 된 변경도 앞 워커가 한 것)에서 이어서 끝내세요. 이미 된 것은 다시 하지 마세요.\n\n'
+    fi
     cat "$ho_note"
   } > "$ho_pf"
 
   # 3. 새 워커: 같은 폴더(-d, worktree 를 새로 만들지 않음), 새 세션. 정석 호출에 메모를 표준 입력으로.
   ho_argv=$(pick_argv "$ho_ag" "$ho_pf" '' "$ho_git" "$ho_mopts")
   ho_wt=$(meta_get "$ho_d" worktree); ho_br=$(meta_get "$ho_d" branch)
-  [ -n "$(meta_get "$ho_d" worktree_moved_to)" ] && ho_wt=''
+  # worktree 를 이미 넘겼으면 그 주인이 가지고 있습니다. 다시 넘길 때는 주인이 없어졌으니 새 워커에게 줍니다.
+  [ -n "$(meta_get "$ho_d" worktree_moved_to)" ] && [ -z "$ho_regain" ] && ho_wt=''
+  ho_root=$(meta_get "$ho_d" handoff_root); [ -n "$ho_root" ] || ho_root=$ho_src
   aw_meta_extra="handed_from=$ho_src
+handoff_root=$ho_root
 ${ho_wt:+worktree=$ho_wt
 }${ho_br:+branch=$ho_br
 }"
+  ho_head=''; [ "$ho_git" -eq 1 ] && ho_head=$(git -C "$ho_dir" rev-parse HEAD 2>/dev/null || printf '')
   say "넘김: $ho_src → $ho_new  ($ho_ag${ho_model:+ $ho_model}, 같은 폴더 $(tilde "$ho_dir"))"
   say "  인계 메모: $ho_note"
   ho_rc=0
@@ -1588,8 +1695,10 @@ ${ho_wt:+worktree=$ho_wt
   fi
   # 4. 기록과 worktree 넘기기 (새 워커가 뜬 뒤에만). meta 는 첫 줄을 읽으므로 빈 값을 덧붙이지 않고 표시를 남깁니다.
   printf '%s\n' "$ho_task" > "$(wdir "$ho_new")/task.txt"
-  printf 'handed_to=%s\n' "$ho_new" >> "$ho_d/meta"
-  [ -n "$ho_wt" ] && printf 'worktree_moved_to=%s\n' "$ho_new" >> "$ho_d/meta"
+  meta_set "$ho_d" handed_to "$ho_new"
+  [ -n "$ho_wt" ] && meta_set "$ho_d" worktree_moved_to "$ho_new"
+  # 넘긴 때의 커밋: 다시 넘길 때 "그 뒤 생긴 커밋" 을 보여 주려고 (처음 넘길 때만)
+  [ -n "$ho_head" ] && [ -z "$(meta_get "$ho_d" handoff_head)" ] && meta_set "$ho_d" handoff_head "$ho_head"
   return 0
 }
 
@@ -4204,6 +4313,7 @@ cmd_stop() {
 
 remove_worker() { # <이름>
   d=$(wdir "$1")
+  handoff_tombstone "$d"
   wt=$(meta_get "$d" worktree)
   # aw handoff 로 worktree 를 다른 워커에게 넘겼으면 지우지 않습니다 (그 워커가 씀).
   [ -n "$(meta_get "$d" worktree_moved_to)" ] && wt=
@@ -7724,6 +7834,8 @@ aw wait rv-codex rv-gemini --timeout 100
   `aw handoff <이름> [--to 에이전트[:모델[@수준]]]` 입니다. worktree·브랜치는 그대로 두고, aw 가 인계 메모(원래 작업, git
   상태, 마지막 답)를 만들고 앞 워커가 답할 수 있으면 커밋과 15줄 메모를 받은 뒤 새 세션의 워커를 띄웁니다. 같은 세션을
   잇는 `aw resume` 과 달리 긴 문맥을 버립니다. 새 워커 이름은 출력과 `aw status <앞 워커> --json` 의 `handed_to`.
+  넘기는 대상은 사슬의 끝 워커입니다 (앞 워커를 주면 끝 워커를 알려 줌). 넘겨받은 쪽이 모두 지워졌을 때만 앞 워커를
+  다시 넘기고, 그때 새 워커는 git 으로 그동안의 일부터 확인합니다.
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.

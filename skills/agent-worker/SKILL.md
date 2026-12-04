@@ -5,7 +5,7 @@ license: MIT
 compatibility: PATH 에 aw 가 있어야 합니다 (POSIX 셸). 띄울 에이전트 CLI 는 각각 설치·로그인돼 있어야 합니다.
 metadata:
   author: shaichoi
-  version: "0.29.0"
+  version: "0.29.1"
   homepage: https://github.com/shaichoi/agent-worker
 ---
 
@@ -243,6 +243,8 @@ aw wait rv-codex rv-gemini --timeout 100
   `aw handoff <이름> [--to 에이전트[:모델[@수준]]]` 입니다. worktree·브랜치는 그대로 두고, aw 가 인계 메모(원래 작업, git
   상태, 마지막 답)를 만들고 앞 워커가 답할 수 있으면 커밋과 15줄 메모를 받은 뒤 새 세션의 워커를 띄웁니다. 같은 세션을
   잇는 `aw resume` 과 달리 긴 문맥을 버립니다. 새 워커 이름은 출력과 `aw status <앞 워커> --json` 의 `handed_to`.
+  넘기는 대상은 사슬의 끝 워커입니다 (앞 워커를 주면 끝 워커를 알려 줌). 넘겨받은 쪽이 모두 지워졌을 때만 앞 워커를
+  다시 넘기고, 그때 새 워커는 git 으로 그동안의 일부터 확인합니다.
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.

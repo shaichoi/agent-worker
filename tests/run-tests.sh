@@ -3294,7 +3294,7 @@ has_all "인계 메모: 원래 작업, 브랜치, 커밋 안 된 변경" "$(cat 
 if command -v python3 >/dev/null 2>&1; then
   check "JSON: 넘긴 관계와 worktree 주인" "ho2 | ho1 feat/ho" "$(awh "$AW" status ho1 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_to"], end=" | ")'; awh "$AW" status ho2 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_from"], d["branch"])')"
 fi
-has "한 번 넘긴 워커는 다시 넘기지 않음" "$(awh "$AW" handoff ho1 2>&1)" "이미 ho2 에게 넘겼습니다"
+has "한 번 넘긴 워커는 다시 넘기지 않고 지금 일을 가진 워커를 알려 줌" "$(awh "$AW" handoff ho1 2>&1)" "지금 ho2 가 가지고 있습니다"
 awh "$AW" rm ho1 >/dev/null 2>&1
 if [ -d "$HR/.aw-worktrees/ho1" ]; then ok "앞 워커를 지워도 worktree 는 남음"; else ng "앞 워커를 지우니 worktree 가 사라짐"; fi
 # 넘겨받은 워커를 또 넘기면 원래 작업만 (메모가 겹겹이 쌓이지 않음)
@@ -3313,6 +3313,22 @@ has_all "도는 워커는 끊고 메모를 받은 뒤 넘김" "$out" "aw say --i
 if [ "$el" -lt 10 ]; then ok "도는 워커 넘기기가 바로 됨 (${el}초)"; else ng "도는 워커 넘기기가 ${el}초"; fi
 check "새 워커를 띄울 때 앞 워커는 끝나 있음" done "$(awh "$AW" status hr1 --json | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
 awh "$AW" handoff nope >/dev/null 2>&1; check "없는 워커는 코드 4" 4 "$?"
+# 넘겨받은 워커가 지워지면(rm·clean·prune) 앞 워커에 흔적을 남기고, 앞 워커를 다시 넘길 수 있음 (그동안의 일부터 확인하게)
+awh "$AW" run -n hg1 -d "$HR" -w feat/hg -- agy -p='기능 X' >/dev/null 2>&1; awh "$AW" wait hg1 --timeout 10 >/dev/null 2>&1
+awh "$AW" handoff hg1 --to codex -n hg2 >/dev/null 2>&1; awh "$AW" wait hg2 --timeout 10 >/dev/null 2>&1
+( cd "$HR/.aw-worktrees/hg1" && git add -A && git -c user.email=x@y -c user.name=x commit -qm 'hg2 가 한 일' )
+awh "$AW" handoff hg2 --no-ask -n hg3 >/dev/null 2>&1; awh "$AW" wait hg3 --timeout 10 >/dev/null 2>&1
+has "사슬 중간이 지워져도 끝 워커를 알려 줌" "$(awh "$AW" rm hg2 >/dev/null 2>&1; awh "$AW" handoff hg1 2>&1)" "지금 hg3 가 가지고 있습니다"
+awh "$AW" rm hg3 >/dev/null 2>&1
+if [ -d "$HR/.aw-worktrees/hg1" ]; then ng "마지막 주인을 지웠는데 worktree 가 남음"; else ok "마지막 주인을 지우면 worktree 를 지움 (브랜치는 남음)"; fi
+has_all "지운 워커의 흔적을 앞 워커(또는 사슬의 처음)에 남김" "$(cat "$HH/workers/hg1/handoff.gone.hg2.md" "$HH/workers/hg1/handoff.gone.hg3.md" 2>&1)" "넘겨받았던 워커 hg2" "이 워커가 또 넘김: hg3" "넘겨받았던 워커 hg3" "브랜치 feat/hg 의 커밋은 남음"
+: > "$HL"
+out=$(awh "$AW" handoff hg1 --to codex -n hg4 2>&1); rc=$?; awh "$AW" wait hg4 --timeout 10 >/dev/null 2>&1
+check "넘겨받은 쪽이 다 지워지면 앞 워커를 다시 넘김" 0 "$rc"
+has_all "worktree 를 브랜치에서 다시 만들고 앞 워커에게는 묻지 않음" "$out" "다시 넘깁니다" "브랜치 feat/hg 에서 다시 만들었습니다" "넘긴 뒤의 일을 모름" "넘김: hg1 → hg4"
+has_all "새 워커는 그동안의 일부터 확인하라는 지시와 흔적·그 뒤 커밋·처음 메모를 받음" "$(cat "$HL.stdin")" "기록이 지워져" "git log·git status·git diff 로 지금 상태를 먼저 확인" "## 다시 넘기는 것입니다" "hg2 가 한 일" "처음 넘길 때의 인계 메모"
+check "앞 워커의 handed_to 는 새 워커로" hg4 "$(sed -n 's/^handed_to=//p' "$HH/workers/hg1/meta")"
+awh "$AW" rm hg4 >/dev/null 2>&1; awh "$AW" rm hg1 >/dev/null 2>&1
 awh "$AW" wait hc2 hr2 --timeout 10 >/dev/null 2>&1; awh "$AW" clean --all >/dev/null 2>&1
 
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"

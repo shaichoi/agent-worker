@@ -210,7 +210,15 @@ aw handoff job --no-ask                # 앞 워커에게 묻지 않고 aw 가 �
    넘겨받은 워커를 또 넘기면 원래 작업만 다시 적어(`task.txt`) 메모가 겹겹이 쌓이지 않습니다.
 
 - run 옵션 일부를 받습니다: `--profile`, `-e`, `--tag`, `--no-defaults`, `--no-brief`, `--no-acp`, `--no-say`, `--no-token`.
-- 기계로: `aw status <새 워커> --json` 의 `handed_from`, 앞 워커의 `handed_to`. 한 번 넘긴 워커는 다시 넘기지 않습니다.
+- 기계로: `aw status <새 워커> --json` 의 `handed_from`, 앞 워커의 `handed_to`.
+- **넘기는 대상은 사슬의 끝 워커**입니다. 한 번 넘긴 워커를 주면 넘기지 않고 지금 일을 가진 워커를 알려 줍니다. 앞
+  에이전트로 되돌리는 것도 끝 워커를 넘기면 됩니다(`aw handoff A-h1 --to claude`, 새 세션).
+- **넘겨받은 쪽이 지워졌으면 다시 넘길 수 있습니다.** 재부팅 뒤 `aw prune`(lost 만 지움), 실패한 워커를 `aw rm` 으로
+  치웠을 때 등입니다. 넘겨받은 워커를 지울 때 앞 워커 폴더에 흔적(`handoff.gone.<이름>.md`: 상태, 사유, 마지막 답, 세션,
+  또 넘긴 곳)을 남기고, 다시 넘길 때 그 흔적과 처음 넘긴 뒤 생긴 커밋, 처음 인계 메모(`handoff.N.md`)를 메모에 넣습니다.
+  새 워커에게는 "기록이 지워졌으니 git log·status·diff 로 그동안의 일부터 확인하고, 이전 메모와 견줘 끝난 것과 남은 것을
+  정리한 뒤 이어 가라" 고 지시합니다. 앞 워커에게는 묻지 않습니다(넘긴 뒤의 일을 모름). worktree 가 같이 지워졌으면
+  브랜치에서 같은 자리에 다시 만듭니다(커밋 안 됐던 변경은 없음). 사슬 중간만 지워졌으면 끝 워커를 알려 줍니다.
   종료 코드는 0 띄움, 4 그런 워커 없음, 1 그 밖. 새 워커를 못 띄우면 메모 경로와 다시 띄울 명령을 알려 줍니다.
 - 언제 넘길지는 부르는 쪽이 정합니다. 한도는 `limit`·`reason`·`resets_at`, 문맥 크기는 `aw resume --list` 가 보여 줍니다.
 
@@ -1437,6 +1445,7 @@ mytool 128000
 | `fallback.sh`, `out.model`, `err.model` | `aw pick` 이 고른 모델이 거부될 때 대신 돌리는 스크립트와 첫 시도의 출력 |
 | `acp.sh`, `acp.conf`, `acp.prompt` | (ACP 워커) ACP 클라이언트, 그 설정(세션·모델·수준), JSON 문자열로 바꾼 첫 프롬프트. `inbox` 는 에이전트에 보낸 요청들 |
 | `handoff.md`, `handoff.prompt`, `task.txt` | (`aw handoff`) 인계 메모, 새 워커에 넣은 프롬프트, 넘겨받은 워커의 원래 작업 |
+| `handoff.gone.<이름>.md`, `handoff.N.md` | (`aw handoff`) 지워진 넘겨받은 워커의 흔적, 다시 넘기기 전의 인계 메모 |
 | `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
 | `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
