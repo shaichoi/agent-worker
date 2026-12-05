@@ -5,7 +5,7 @@ license: MIT
 compatibility: PATH 에 aw 가 있어야 합니다 (POSIX 셸). 띄울 에이전트 CLI 는 각각 설치·로그인돼 있어야 합니다.
 metadata:
   author: shaichoi
-  version: "0.30.0"
+  version: "0.31.0"
   homepage: https://github.com/shaichoi/agent-worker
 ---
 
@@ -161,6 +161,9 @@ aw rm review
 - **claude·codex·kiro-cli 는 프롬프트를 맨 끝 인자로** 둡니다. `aw resume` 이 맨 끝을 프롬프트로 보고 갈아 끼웁니다.
 - **codex 는 git 저장소 밖에서** `--skip-git-repo-check` 가 필요합니다 (프롬프트 앞에):
   `codex exec --json --skip-git-repo-check "작업"`
+- **codex 에서 도는 턴에 말을 넣으려면** `aw run --app-server -- codex exec --json "작업"` 으로 띄웁니다.
+  늘 켜려면 `AW_APP_SERVER=1`, 이번만 끄려면 `--no-app-server` 입니다. 기본은 `exec` 입니다.
+  `aw resume` 은 실행 방식을 물려받고, 최종 답은 `aw result <이름> --field text` 로 꺼냅니다.
 - **agy** 는 `-p='작업'` 처럼 붙여 씁니다. `-p` 가 바로 다음 토큰을 프롬프트로 먹습니다. aw 는 이 명령을 기본으로
   agy 의 ACP(`agy acp`)로 옮겨 띄웁니다. 그래서 도는 중에 `aw say` 로 메시지를 넣을 수 있고(같은 턴에 합쳐 반영),
   `--field response`·`status`·`aw resume` 은 그대로 됩니다. 옮기지 못하면 알리고 `-p` 로 띄웁니다 (`-p` 로: `--no-acp`).
@@ -250,10 +253,9 @@ aw wait rv-codex rv-gemini --timeout 100
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.
-  기본은 지금 도는 도구가 끝난 뒤 반영되고, 바로 끊어야 하면 `--interrupt` 입니다. `aw run` 이 `claude -p
-  --output-format stream-json` 을 띄우면 알아서 받을 수 있게 둡니다. agy·devin 워커도 받습니다 (기본이 ACP, `--no-acp` 로 띄운 것은 안 됨). codex(`exec`)는 받아 두었다가 지금 턴이 끝나면
-  같은 세션으로 이어 돌리므로, 바로 바꿔야 하면 `--interrupt`(지금 턴을 끊고 바로 이어 감)를 씁니다. kiro-cli 는 아직 안 됩니다.
-  끝난 워커와 다른 에이전트는 `aw resume`.
+  Claude 는 stream-json, agy 와 devin 은 ACP 로 띄웠을 때 받습니다. Codex 는 기본 `exec` 에서 다음 턴에 이어서
+  반영하고, `--app-server` 로 띄우면 도는 턴에 보냅니다. `--interrupt` 는 도는 턴을 끊고 이 메시지로 잇습니다.
+  끝난 워커와 다른 에이전트는 `aw resume` 으로 잇습니다. 자세히는 `aw help say` 에서 봅니다.
 - 이어서 맡길 만한 워커는 이름과 함께 사용자에게 알려 둡니다. 다음 일에서 `aw resume` 으로 잇기 쉽습니다.
 - 다 쓴 워커는 `aw rm <이름>` 으로, 끝난 것 전부는 `aw clean` 으로 정리합니다. 프로세스가 사라진 워커(`lost`,
   재부팅 전에 띄운 것 포함)만 치우려면 `aw prune` 입니다.

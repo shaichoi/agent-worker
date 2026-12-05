@@ -91,6 +91,7 @@ unset CLAUDE_CODE_OAUTH_TOKEN AW_NO_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_API_KEY
 export AW_TOKENS="$TMPROOT/tokens"
 # agy 는 기본이 ACP 지만, 대부분의 시험은 -p 만 아는 가짜 agy 를 씁니다. ACP 시험(30)은 따로 켭니다.
 export AW_ACP=0
+export AW_APP_SERVER=0
 # 새 버전 확인은 GitHub 에 묻습니다. 시험은 끄고, 그 시험(36)만 로컬 파일로 켭니다.
 export AW_UPDATE_CHECK=0
 # 모델 목록도 이 컴퓨터의 codex 설정(~/.codex)을 읽지 않게 합니다 (그 시험은 따로 가짜를 둠).
@@ -3363,6 +3364,287 @@ has_all "새 판이어도 먼저 묻고, 터미널이 아니면 올리지 않음
 if [ -f "$TMPROOT/install.args" ]; then ng "묻지 않고 설치 스크립트를 돌림"; else ok "-y 없이는 바로 깔지 않음"; fi
 has "-y 면 묻지 않고 바로 올림" "$(awup "$AW" update -y 2>&1)" "99.0.0 로 올립니다"
 check "지금 aw 가 있는 곳으로 설치" "--prefix $TMPROOT/upbin" "$(cat "$TMPROOT/install.args" 2>/dev/null)"
+
+head_ "37. Codex app-server (선택 실행, 같은 턴에 넣기, 중단과 재개)"
+XB="$TMPROOT/app-bin"; XD="$TMPROOT/app-project"; XP="$TMPROOT/app-profiles"
+mkdir -p "$XB" "$XD" "$XP/demo"
+git -C "$XD" init -q
+cat > "$XB/codex" <<'FAKE'
+#!/bin/sh
+printf '%s|%s\n' "$CODEX_HOME" "$*" > "$FAKE_APP_LOG/$AW_WORKER.launch"
+if [ "$1" = exec ]; then
+  printf '%s\n' '{"type":"thread.started","thread_id":"exec-id"}' \
+    '{"type":"item.completed","item":{"type":"agent_message","text":"exec 답"}}' '{"type":"turn.completed"}'
+  exit 0
+fi
+[ "$1" = app-server ] || exit 2
+sid=app-$AW_WORKER; t=0; mode=''; exit_code=0; rejected=0
+reply() { printf '{ "result":%s, "id":"%s" }\n' "$1" "$id"; }
+notify() { printf '{"params":%s,"method":"%s"}\n' "$2" "$1"; }
+turn() { notify "$1" '{"turn":{"items":[],"id":"turn-'"$t"'","status":"'"$2"'","error":'"$3"'},"threadId":"'"$sid"'"}'; }
+pause_server() {
+  : > "$FAKE_APP_LOG/$AW_WORKER.ready"
+  i=0
+  until [ -f "$FAKE_APP_LOG/$AW_WORKER.go" ]; do
+    i=$((i + 1)); [ "$i" -lt 200 ] || exit 2
+    sleep 0.1
+  done
+}
+answer() {
+  notify item/completed '{"item":{"text":"'"$1"'","type":"agentMessage","id":"fake-item"},"turnId":"turn-'"$t"'","threadId":"'"$sid"'"}'
+  turn turn/completed completed null
+}
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) reply '{}' ;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*)
+      case "$line" in *'"model":"reject-model"'*) rejected=1; sid=app-rejected ;; esac
+      if [ "$rejected" -eq 1 ] && { [ "$AW_WORKER" = app-pick-queued ] || [ "$AW_WORKER" = app-pick-exec ]; }; then
+        pause_server
+        printf '{"id":"%s","error":{"code":-32603,"message":"모델 오류","data":{"codexErrorInfo":"modelNotFound"}}}\n' "$id"
+        continue
+      fi
+      reply '{"thread":{"id":"'"$sid"'"}}' ;;
+    *'"method":"thread/resume"'*)
+      sid=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+      reply '{"thread":{"turns":[{"id":"이전 턴"}],"id":"'"$sid"'"}}' ;;
+    *'"method":"thread/fork"'*) reply '{"thread":{"id":"'"$sid"'"}}' ;;
+    *'"method":"turn/start"'*)
+      t=$((t + 1))
+      reply '{"turn":{"items":[],"id":"turn-'"$t"'"}}'
+      turn turn/started inProgress null
+      if [ "$rejected" -eq 1 ]; then
+        turn turn/completed failed '{"codexErrorInfo":"modelNotFound","message":"모델 오류"}'
+        continue
+      fi
+      case "$line" in
+        *'"text":"HOLD-LOCK"'*) pause_server; answer '첫 턴의 답' ;;
+        *'"text":"HOLD'*)
+          mode=hold
+          notify item/started '{"item":{"type":"commandExecution","command":"sleep 90","id":"inner-id"},"turnId":"turn-'"$t"'"}' ;;
+        *'"text":"RACE"'*) mode=race ;;
+        *'"text":"LIMIT"'*)
+          notify account/rateLimits/updated '{"rateLimits":{"secondary":null,"primary":{"resetsAt":1900000000,"windowDurationMins":300,"usedPercent":100}}}'
+          turn turn/completed failed '{"codexErrorInfo":"usageLimitExceeded","message":"계정이 이 요청을 거절했습니다"}' ;;
+        *'"text":"STALE"'*)
+          notify account/rateLimits/updated '{"rateLimits":{"primary":{"resetsAt":1900000000,"windowDurationMins":300,"usedPercent":100},"secondary":null}}'
+          pause_server
+          notify account/rateLimits/updated '{"rateLimits":{"primary":null,"secondary":null}}'
+          turn turn/completed failed '{"codexErrorInfo":"badRequest","message":"시험 요청 오류"}' ;;
+        *'"text":"FAIL"'*) turn turn/completed failed '{"codexErrorInfo":"badRequest","message":"시험 요청 오류"}' ;;
+        *'"text":"BROKEN"'*) exit 0 ;;
+        *'"text":"BAD-EOF"'*) answer '답은 왔음'; exit_code=7 ;;
+        *'"text":"SWITCH"'*) answer '다음 턴에서 반영' ;;
+        *'"text":"SUMMARY"'*)
+          notify turn/completed '{"threadId":"'"$sid"'","turn":{"items":[{"type":"agentMessage","phase":"final_answer","text":"완료 알림의 답","id":"summary-id"}],"status":"completed","id":"turn-'"$t"'"}}' ;;
+        *'"text":"STOP"'*) answer '중단 뒤 답\n둘째 줄에 \"따옴표\"' ;;
+        *'"text":"RESUME"'*) answer '재개한 답' ;;
+        *) answer 'app 답' ;;
+      esac ;;
+    *'"method":"turn/steer"'*)
+      case "$mode" in
+        race)
+          turn turn/completed completed null
+          printf '{"id":"%s","error":{"code":-32600,"message":"no active turn to steer"}}\n' "$id" ;;
+        hold) reply '{"turnId":"turn-'"$t"'"}' ;;
+      esac ;;
+    *'"method":"turn/interrupt"'*)
+      turn turn/completed interrupted null
+      reply '{}' ;;
+  esac
+done
+: > "$FAKE_APP_LOG/$AW_WORKER.eof"
+exit "$exit_code"
+FAKE
+chmod +x "$XB/codex"
+# 이전 파일 이동과 새 파일 게시 모두 멈춰서, aw say 가 잠금을 가진 채 기다리게 합니다.
+APP_TEST_LN=$(command -v ln); APP_TEST_MV=$(command -v mv)
+export APP_TEST_LN APP_TEST_MV
+for tool in ln mv; do
+  cat > "$XB/$tool" <<'FAKE_PUBLISH'
+#!/bin/sh
+case "${0##*/}" in ln) real=$APP_TEST_LN ;; mv) real=$APP_TEST_MV ;; esac
+case "$1" in
+  */app.message.*)
+    if [ -n "${APP_TEST_PAUSE:-}" ]; then
+      : > "$APP_TEST_PAUSE.ready"
+      i=0
+      until [ -f "$APP_TEST_PAUSE.go" ]; do
+        i=$((i + 1)); [ "$i" -lt 200 ] || exit 2
+        sleep 0.1
+      done
+    fi ;;
+esac
+exec "$real" "$@"
+FAKE_PUBLISH
+  chmod +x "$XB/$tool"
+done
+awx() {
+  env PATH="$XB:$PATH" CODEX_PROFILE_ROOT="$XP" FAKE_APP_LOG="$XB" "$AW" "$@"
+}
+printf 'codex@demo --sandbox workspace-write\ncodex@demo -c model_reasoning_effort=high\n' > "$TMPROOT/app-defaults"
+out=$(AW_DEFAULTS="$TMPROOT/app-defaults" awx run --app-server --profile demo -n app-hold -d "$XD" -- codex exec --json --model=model-a HOLD 2>&1)
+xw="$AW_HOME/workers/app-hold"
+waitfor 40 grep -q '"type":"command_execution"' "$xw/out"
+has_each "직접 켜기, 계정과 기본 옵션, exec 명령 기록" \
+  "$out" "Codex app-server 로 띄움" "$(cat "$XB/app-hold.launch")" "$XP/demo|app-server --listen stdio:// -c model_reasoning_effort=high" \
+  "$(cat "$xw/inbox")" "\"cwd\":\"$XD\",\"model\":\"model-a\",\"sandbox\":\"workspace-write\"" "$(cat "$xw/cmd.orig")" "--model=model-a"
+has_all "도는 중 상태와 세션, 명령 표시" "$(awx list --json --state running)$(awx peek app-hold)" \
+  '"name":"app-hold","state":"running"' '"session":"app-app-hold"' 'sleep 90'
+awx wait app-hold --idle 1 --timeout 8 >/dev/null 2>&1
+check "출력이 조용하면 aw wait --idle 은 코드 3" 3 "$?"
+out=$(awx say app-hold --now -- "$(printf '둘째 "말" %s\n다음 줄' '\')" 2>&1)
+until_has 30 '그중 전달 1개' awx status app-hold
+has_each "도는 턴 ID 로 steer 를 보내고 응답 후 1번으로 셈" "$out" "도는 턴에" "$uh" "넣은 메시지 1개, 그중 전달 1개" \
+  "$(cat "$xw/inbox")" '"method":"turn/steer","params":{"threadId":"app-app-hold","expectedTurnId":"turn-1"' \
+  "$(cat "$xw/inbox")" '둘째 \"말\" \\\n다음 줄'
+check "steer 가 도는 동안 새 턴을 시작하지 않음" 1 "$(grep -c '"method":"turn/start"' "$xw/inbox")"
+awx say app-hold --interrupt -- STOP >/dev/null 2>&1
+fin app-hold
+out=$(awx wait app-hold --timeout 5 2>&1); rc=$?
+has_each "턴을 끊고 새 턴에서 답, 전달 수와 표준 입력 닫기" "$out" "종료 코드 0" "rc=$rc" "rc=0" \
+  "$(cat "$xw/inbox")" '"method":"turn/interrupt","params":{"threadId":"app-app-hold","turnId":"turn-1"}' \
+  "$(awx result app-hold --field text)" "$(printf '중단 뒤 답\n둘째 줄에 "따옴표"')" \
+  "$(awx status app-hold)" '넣은 메시지 2개, 그중 전달 2개' "$([ -f "$XB/app-hold.eof" ] && printf EOF)" EOF
+has "끝난 워커는 aw say 거절" "$(awx say app-hold -- 늦음 2>&1)" "이미 끝났습니다"
+
+awx resume app-hold -- RESUME >/dev/null 2>&1
+awx resume app-hold --fork -- RESUME >/dev/null 2>&1
+awx resume app-hold --no-app-server -n app-exec-resume -- RESUME >/dev/null 2>&1
+fin app-hold-r1 app-hold-f1 app-exec-resume
+has_each "재개와 갈래는 app-server, 명시적으로 끄면 exec resume" \
+  "$(cat "$AW_HOME/workers/app-hold-r1/inbox")" '"method":"thread/resume"' \
+  "$(cat "$AW_HOME/workers/app-hold-r1/inbox")" '"threadId":"app-app-hold"' \
+  "$(cat "$XB/app-hold-r1.launch")" "$XP/demo|app-server" "$(awx result app-hold-r1 --field text)" '재개한 답' \
+  "$(cat "$AW_HOME/workers/app-hold-f1/inbox")" '"method":"thread/fork"' \
+  "$(awx status app-hold-f1 --json)" '"session":"app-app-hold-f1"' "$(cat "$XB/app-exec-resume.launch")" 'resume app-app-hold'
+
+awx run -n app-default -d "$XD" -- codex exec --json test >/dev/null 2>&1
+AW_APP_SERVER=1 awx run -n app-env -d "$XD" -- codex exec --json test >/dev/null 2>&1
+AW_APP_SERVER=1 awx run --no-app-server -n app-off -d "$XD" -- codex exec --json test >/dev/null 2>&1
+x_exp=$(awx run --app-server -n app-unsupported -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
+x_env=$(AW_APP_SERVER=1 awx run -n app-quiet -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
+fin app-default app-env app-off app-unsupported app-quiet
+has_each "기본과 끄기는 exec, 환경변수는 켜기, 지원하지 않는 옵션 안내는 명시했을 때만" \
+  "$(cat "$XB/app-default.launch")" '|exec --json' "$(cat "$XB/app-env.launch")" "$CODEX_HOME|app-server" \
+  "$(cat "$XB/app-off.launch")" '|exec --json' "$(cat "$XB/app-unsupported.launch")" '|exec --json --output-last-message' \
+  "$x_exp" '--app-server: 옮기지 못하는 옵션 또는 인자: --output-last-message' \
+  "$(cat "$XB/app-quiet.launch")" '|exec --json --output-last-message' "$x_env" '!--app-server:'
+
+printf 'codex Codex.\n  reject-model@high Model.\n' > "$TMPROOT/app-pick"
+AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick -d "$XD" -- SUMMARY >/dev/null 2>&1
+fin app-pick
+xd="$AW_HOME/workers/app-pick"
+has_each "aw pick 폴백도 app-server, 성공한 세션과 끝난 턴의 답을 기록" \
+  "$(cat "$xd/err.model")" 'modelNotFound' "$(cat "$xd/cmd.orig")" '!reject-model' \
+  "$(awx status app-pick --json)" '"session":"app-app-pick"' \
+  "$(awx result app-pick --field text)" '완료 알림의 답' "$(cat "$xd/meta")" 'pick_fallback=1'
+
+AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-queued -d "$XD" -- SUMMARY >/dev/null 2>&1
+xd="$AW_HOME/workers/app-pick-queued"
+waitfor 40 test -f "$XB/app-pick-queued.ready"
+out=$(awx say app-pick-queued -- KEEP-QUEUED 2>&1); rc=$?
+APP_TEST_PAUSE="$XB/pick-publish" awx say app-pick-queued -- KEEP-DURING-RETRY > "$XB/pick-say.out" 2>&1 &
+say_job=$!
+waitfor 40 test -f "$XB/pick-publish.ready"
+: > "$XB/app-pick-queued.go"
+waitfor 40 grep -qs modelNotFound "$xd/err"
+early=kept
+if waitfor 8 test -f "$xd/err.model"; then early=rotated; fi
+: > "$XB/pick-publish.go"
+wait "$say_job"; paused_rc=$?
+fin app-pick-queued
+has_each "모델이 거절돼도 접수한 메시지와 잠금 안의 메시지를 폴백에서 각각 한 번 전달" \
+  "$out" '넣은 메시지 1개, 그중 전달 0개' "접수=$rc/$paused_rc" '접수=0/0' "폴백 전 기록=$early" '폴백 전 기록=kept' \
+  "$(cat "$xd/err.model" 2>/dev/null)" 'modelNotFound' "$(awx status app-pick-queued)" '넣은 메시지 2개, 그중 전달 2개' \
+  "전송=$(grep -c 'KEEP-QUEUED' "$xd/inbox")/$(grep -c 'KEEP-DURING-RETRY' "$xd/inbox")" '전송=1/1'
+
+# 모델 옵션을 뺀 재시도에만 기본 옵션 묶음이 붙습니다. 이 묶음은 app-server 로 옮길 수 없습니다.
+printf 'codex --model default-model --output-last-message unused\n' > "$TMPROOT/app-exec-defaults"
+AW_DEFAULTS="$TMPROOT/app-exec-defaults" AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-exec -d "$XD" -- SUMMARY >/dev/null 2>&1
+xd="$AW_HOME/workers/app-pick-exec"
+waitfor 40 test -f "$XB/app-pick-exec.ready"
+awx say app-pick-exec -- KEEP-ON-FAIL > "$XB/pick-exec.say" 2>&1
+: > "$XB/app-pick-exec.go"
+fin app-pick-exec
+has_each "exec 로만 재시도할 수 있으면 대기 메시지를 보존하고 실패로 알림" \
+  "$(cat "$XB/pick-exec.say")" '넣었습니다' "$(cat "$xd/app.queue/1")" 'KEEP-ON-FAIL' \
+  "$(awx status app-pick-exec)" '넣은 메시지 1개, 그중 전달 0개' "$(awx status app-pick-exec --json)" '"state":"failed"' \
+  "$(awx errs app-pick-exec)" '전달하지 못한 메시지가 남아'
+
+awx run --app-server -n app-lock-live -d "$XD" -- codex exec --json HOLD-LOCK >/dev/null 2>&1
+xd="$AW_HOME/workers/app-lock-live"
+waitfor 40 test -f "$XB/app-lock-live.ready"
+APP_TEST_PAUSE="$XB/lock-publish" awx say app-lock-live -- KEEP-LOCKED > "$XB/lock-say.out" 2>&1 &
+say_job=$!
+waitfor 40 test -f "$XB/lock-publish.ready"
+# 실제로 30초 기다리는 대신 잠금의 수정 시각만 앞당깁니다.
+touch -h -t 200001010000 "$xd/inbox.lock"
+: > "$XB/app-lock-live.go"
+waitfor 40 grep -q 'completed' "$xd/app.events"
+early=open
+if waitfor 8 test -f "$xd/inbox.closed"; then early=closed; fi
+: > "$XB/lock-publish.go"
+wait "$say_job"; paused_rc=$?
+fin app-lock-live
+has_each "살아 있는 잠금 주인은 30초가 지나도 입력을 지킬 수 있음" \
+  "입력=$early" '입력=open' "접수=$paused_rc" '접수=0' "$(cat "$XB/lock-say.out")" '넣었습니다' \
+  "$(awx status app-lock-live)" '넣은 메시지 1개, 그중 전달 1개' "$(cat "$xd/inbox")" 'KEEP-LOCKED'
+
+awx run --app-server -n app-lock-dead -d "$XD" -- codex exec --json HOLD >/dev/null 2>&1
+xd="$AW_HOME/workers/app-lock-dead"
+waitfor 40 grep -q '"type":"command_execution"' "$xd/out"
+sh -c 'ln -s "$$:exited" "$1"' sh "$xd/inbox.lock"
+waitfor 30 test ! -L "$xd/inbox.lock"; dead_rc=$?
+ln -s "$$:old-start" "$xd/inbox.lock"
+waitfor 30 test ! -L "$xd/inbox.lock"; reused_rc=$?
+awx say app-lock-dead --interrupt -- STOP >/dev/null 2>&1; stop_rc=$?
+if [ "$stop_rc" -eq 0 ]; then fin app-lock-dead; else awx stop app-lock-dead >/dev/null 2>&1; fi
+check "종료한 주인과 다른 프로세스에 재사용된 PID 의 잠금은 회수" '0/0/0' "$dead_rc/$reused_rc/$stop_rc"
+
+awx run --app-server -n app-race -d "$XD" -- codex exec --json RACE >/dev/null 2>&1
+waitfor 30 grep -q '"type":"turn.started"' "$AW_HOME/workers/app-race/out"
+awx say app-race -- SWITCH >/dev/null 2>&1
+fin app-race
+has_each "steer 직전에 턴이 끝나면 한 번만 다음 턴으로 보내고 전달로 셈" \
+  "$(awx result app-race --field text)" '다음 턴에서 반영' "$(awx status app-race)" '넣은 메시지 1개, 그중 전달 1개' \
+  "starts=$(grep -c '"method":"turn/start"' "$AW_HOME/workers/app-race/inbox")" 'starts=2'
+
+for x in LIMIT FAIL BROKEN BAD-EOF; do
+  awx run --app-server -n "app-$x" -d "$XD" -- codex exec --json "$x" >/dev/null 2>&1
+done
+fin app-LIMIT app-FAIL app-BROKEN app-BAD-EOF
+awx wait app-LIMIT app-FAIL app-BROKEN app-BAD-EOF --timeout 5 >/dev/null 2>&1
+check "턴 실패, 예고 없는 종료, 서버 오류 코드는 모두 aw wait 실패" "1 1 1 1 1" \
+  "$? $(cat "$AW_HOME/workers/app-LIMIT/exit") $(cat "$AW_HOME/workers/app-FAIL/exit") $(cat "$AW_HOME/workers/app-BROKEN/exit") $(cat "$AW_HOME/workers/app-BAD-EOF/exit")"
+has_each "실패 상태와 한도 사유, 초기화 시각, 오류 메시지" \
+  "$(awx status app-LIMIT --json)" '"limit":true,"reason":"limit","resets_at":1900000000' \
+  "$(awx status app-FAIL --json)" '"limit":false,"reason":"exit","resets_at":null' \
+  "$(awx errs app-FAIL)" '시험 요청 오류' "$(awx errs app-BAD-EOF)" '종료 코드 7'
+
+xh="$TMPROOT/app-codex-home"
+mkdir -p "$xh/sessions"
+printf '%s\n' '{"payload":{"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1900000000}}}}' \
+  > "$xh/sessions/rollout-app-app-STALE.jsonl"
+CODEX_HOME="$xh" awx run --app-server -n app-STALE -d "$XD" -- codex exec --json STALE >/dev/null 2>&1
+xd="$AW_HOME/workers/app-STALE"
+waitfor 40 grep -qs '1900000000' "$xd/app.rates"; rate_rc=$?
+: > "$XB/app-STALE.go"
+fin app-STALE
+has_each "빈 한도 알림은 이전 100% 기록과 세션 파일의 한도를 지움" \
+  "이전 한도=$rate_rc" '이전 한도=0' "$([ -f "$xd/app.rates" ] && [ ! -s "$xd/app.rates" ] && printf '빈 파일')" '빈 파일' \
+  "$(awx status app-STALE --json)" '"limit":false,"reason":"exit","resets_at":null' "$(awx errs app-STALE)" '시험 요청 오류'
+
+awx run --app-server -n app-handoff -d "$XD" -- codex exec --json HOLD >/dev/null 2>&1
+waitfor 40 grep -q '"type":"command_execution"' "$AW_HOME/workers/app-handoff/out"
+out=$(awx handoff app-handoff --app-server --to codex -n app-takeover --wait 10 2>&1)
+fin app-handoff app-takeover
+has_each "app-server 워커에서 인계 메모를 받아 새 app-server 워커에 stdin 으로 전달" \
+  "$out" 'aw say --interrupt' "$out" '넘김: app-handoff → app-takeover' \
+  "$(cat "$AW_HOME/workers/app-takeover/inbox")" "앞 워커의 인계 메모" "$(awx result app-takeover --field text)" 'app 답' \
+  "$(awx status app-takeover --json)" '"handed_from":"app-handoff"'
 
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

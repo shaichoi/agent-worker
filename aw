@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.30.0
+AW_VERSION=0.31.0
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -76,7 +76,7 @@ run 옵션
   -f 파일     표준 입력으로 물림 (기본 /dev/null 이라 멈추지 않음)
   -e K=V      환경변수        --profile 이름   claude·codex·agy 의 계정 (pool: 계정 풀에서 여유 가장 많은 계정.
                               늘: AW_CLAUDE_PROFILE, AW_CODEX_PROFILE, AW_AGY_PROFILE. aw help profile)
-  --tag 문자열                --max-input-tokens N        (agy·devin 은 기본이 ACP. -p 로: --no-acp)
+  --tag 문자열   --max-input-tokens N   --app-server / --no-app-server (Codex, 늘 켜기: AW_APP_SERVER=1)
   --no-defaults / --no-brief / --no-say / --no-acp / --no-token  권한 옵션·지시문·메시지 받기·ACP·긴 토큰을 이번만 끔
 
 상태: running / done(0) / failed(≠0) / stopped(aw stop) / lost(코드 없이 사라짐, 재부팅 전에 띄운 것)
@@ -84,7 +84,7 @@ wait 종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 시간 초과 /
   wait --idle N  N초 동안 출력·새 명령·파일 변경·생각 신호가 없으면 3 (끊지는 않음)
 
 자세히
-  aw help agents    에이전트별 호출법과 주의할 점 (claude, agy, devin, codex, kiro-cli)
+  aw help agents    에이전트별 호출법과 주의할 점   aw help say    메시지 넣기와 턴 중단
   aw help defaults  자동으로 붙는 옵션 (권한, 모델)
   aw help files     워커 기록 파일 구조
   aw help limits    프롬프트 크기와 컨텍스트 한도
@@ -205,6 +205,10 @@ codex — OpenAI Codex CLI
             늘 그 계정으로: export AW_CODEX_PROFILE=work. 만들기: aw profile add codex work (aw help profile)
             codex 자신의 --profile <이름>(-- 뒤, 설정 묶음 <이름>.config.toml)과는 다른 것입니다.
   도는 중에 메시지: aw say x1 -- '…' 는 지금 턴이 끝나면 같은 세션으로(codex exec … resume), --interrupt 는 끊고 바로
+  같은 턴에 넣기: aw run --app-server -n x4 -- codex exec --json "작업"
+        aw say x4 -- '…' 는 도는 턴에 보냅니다. --interrupt 는 턴을 끊고 같은 세션에서 새 턴을 시작합니다.
+        선택 옵션입니다. 늘 켜려면 AW_APP_SERVER=1, 이번만 끄려면 --no-app-server.
+        app-server 워커는 aw resume 으로 이어서도 같은 방식으로 돕니다. 옮기지 못하는 옵션은 exec 로 실행합니다.
   주의: git 저장소 밖에서는 --skip-git-repo-check 가 필요합니다 (프롬프트 앞에).
         codex 의 workspace-write 샌드박스 안에서는 aw 를 못 돌립니다. 워커
         기록을 ~/.local/share 에 쓰고, 띄운 에이전트가 네트워크를 써야 해서입니다.
@@ -234,14 +238,14 @@ kiro-cli — Kiro CLI
         (실측 2.24.1). aw 는 이것도 실패(fail_reason=agent_error)로 남깁니다. 다시 로그인: kiro-cli login
   모델 목록: kiro-cli chat --list-models
 
-도는 중에 메시지 넣기 (aw say, 지금은 claude 만)
+도는 중에 메시지 넣기 (aw say)
   aw say c1 -- '메시지'            지금 도는 도구가 끝나면 같은 턴 안에서 반영
   aw say c1 --now -- '메시지'      도구가 끝나면 하던 턴을 끊고 이 메시지로 새로 시작
   aw say c1 --interrupt -- '메시지' 도는 도구를 바로 끊고 이 메시지로 이어 감
   넣은 메시지가 모두 전달되고 그 뒤 결과가 나오면 aw 가 입력을 닫아 워커가 끝납니다. 일하는 도중에 닫혀도
   claude 는 그 턴을 마치고 끝납니다(실측). 끝난 뒤나 다른 에이전트는 aw resume 으로 같은 세션을 잇습니다.
-  codex 는 exec 로는 못 넣고(실측, 앱 서버의 turn/steer 만), kiro-cli·devin 은 ACP 모드에만 있는 것으로
-  보여(실행 파일의 문자열, 돌려 보진 않음) 아직 안 다룹니다.
+  agy 와 devin 은 ACP 에서 같은 턴에 합칩니다. codex 는 기본 exec 에서 다음 턴으로, app-server 를 켜면
+  도는 턴에 보냅니다. 에이전트별 동작은 aw help say 에서 볼 수 있습니다.
 
 GUI 도구(Antigravity IDE, Cursor)는 창만 열려서 워커로 쓸 수 없습니다.
 T
@@ -651,9 +655,10 @@ mac 의 claude 가 자격 증명을 키체인에만 두면 폴더를 나눴을 �
 (이 컴퓨터들의 mac 은 파일 .credentials.json 이었음).
 T
       ;;
+    say) say_usage ;;
     '') usage ;;
     *) warn "그런 도움말 주제가 없습니다: $1"
-       warn "쓸 수 있는 주제: agents, defaults, files, limits, peek, brief, pick, models, gateway, resume, profile"
+       warn "쓸 수 있는 주제: agents, say, defaults, files, limits, peek, brief, pick, models, gateway, resume, profile"
        return 1 ;;
   esac
 }
@@ -853,6 +858,9 @@ session_keys() { printf '%s\n' session_id conversation_id thread_id sessionId; }
 session_of() { # <워커디렉터리>
   d=$1
   sess=$(meta_get "$d" session)
+  if [ -z "$sess" ] && [ "$(meta_get "$d" app_server)" = 1 ]; then
+    sess=$(cat "$d/app.session" 2>/dev/null || :)
+  fi
   if [ -z "$sess" ] && [ -f "$d/exit" ] && [ -s "$d/out" ]; then
     for k in $(session_keys); do
       sess=$(json_str "$k" < "$d/out")
@@ -1266,6 +1274,9 @@ pin_words() { # <에이전트> <모델> <수준>
 session_in_use() { # <워커디렉터리>
   su_d=$1
   su_s=$(meta_get "$su_d" session)
+  if [ -z "$su_s" ] && [ "$(meta_get "$su_d" app_server)" = 1 ]; then
+    su_s=$(cat "$su_d/app.session" 2>/dev/null || :)
+  fi
   [ -n "$su_s" ] && { printf '%s' "$su_s"; return 0; }
   [ -n "$(meta_get "$su_d" fork_of)" ] && return 0
   eval "set -- $(worker_args "$su_d")"
@@ -1534,7 +1545,8 @@ handoff_usage() {
 지워졌으면(aw rm·clean, 재부팅 뒤 prune) 다시 넘길 수 있습니다. 지울 때 남긴 흔적(handoff.gone.<이름>.md: 상태, 사유,
 마지막 답, 세션)과 처음 넘긴 뒤 생긴 커밋, 처음 인계 메모를 넣고, 새 워커에게 git 으로 그동안의 일부터 확인하게 합니다.
 worktree 가 같이 지워졌으면 브랜치에서 같은 자리에 다시 만듭니다 (커밋 안 됐던 변경은 없음).
-run 옵션: --profile, -e K=V, --tag, --no-defaults, --no-brief, --no-acp, --no-say, --no-token (aw run 과 같음)
+run 옵션: --profile, -e K=V, --tag, --no-defaults, --no-brief, --no-acp, --no-say, --no-token,
+          --app-server, --no-app-server (aw run 과 같음)
 기계로: aw status <새 워커> --json 의 handed_from, 앞 워커의 handed_to. 종료 코드: 0 띄움, 4 그런 워커 없음, 1 그 밖
 U
 }
@@ -1553,7 +1565,7 @@ cmd_handoff() {
       --no-ask) ho_ask=0; shift ;;
       --wait) ho_wait="${2:?--wait 에 초가 필요합니다}"; shift 2 ;;
       --profile | -e | --env | --tag) ho_opts="$ho_opts $1 $(shquote "${2:?$1 에 값이 필요합니다}")"; shift 2 ;;
-      --no-defaults | --no-brief | --no-acp | --no-say | --no-token) ho_opts="$ho_opts $1"; shift ;;
+      --no-defaults | --no-brief | --no-acp | --no-say | --no-token | --app-server | --no-app-server) ho_opts="$ho_opts $1"; shift ;;
       -h | --help) handoff_usage; return 0 ;;
       *) die "aw handoff 가 모르는 옵션입니다: $1   (aw handoff --help)" ;;
     esac
@@ -1606,7 +1618,8 @@ cmd_handoff() {
   if [ "$ho_ask" -eq 0 ]; then ho_why='--no-ask'
   elif [ -n "$ho_regain" ]; then ho_why="앞 워커는 $ho_regain 에게 넘긴 뒤의 일을 모름"
   elif [ -n "$ho_lim" ]; then ho_why="한도에 걸려 끝남 ($ho_lim)"
-  elif [ "$ho_st" = running ] && { [ -f "$ho_d/inbox" ] || [ -d "$ho_d/chain.q" ] || [ "$(meta_get "$ho_d" acp)" = 1 ]; }; then
+  elif [ "$ho_st" = running ] && [ "$(meta_get "$ho_d" app_no_say)" != 1 ] \
+       && { [ -f "$ho_d/inbox" ] || [ -d "$ho_d/chain.q" ] || [ "$(meta_get "$ho_d" acp)" = 1 ]; }; then
     say "$ho_src: 하던 일을 멈추고 커밋한 뒤 인계 메모를 쓰게 합니다 (aw say --interrupt, 최대 ${ho_wait}초)"
     if ( cmd_say "$ho_src" --interrupt -- "$HANDOFF_ASK" ) >/dev/null 2>&1; then
       ( cmd_wait "$ho_src" --timeout "$ho_wait" ) >/dev/null 2>&1 || :
@@ -1999,6 +2012,11 @@ limits_of() { # <워커디렉터리> <에이전트>
         if ($0 ~ /"status":"rejected"/) print "status\trejected"
       }' ;;
     codex)
+      if [ "$(meta_get "$1" app_server)" = 1 ]; then
+        [ ! -s "$1/app.limit" ] || cat "$1/app.limit"
+        # 빈 스냅샷도 최신 알림입니다. 파일이 없을 때만 세션 파일을 봅니다.
+        if [ -f "$1/app.rates" ]; then cat "$1/app.rates"; return 0; fi
+      fi
       lo_f=$(codex_rollout "$1"); [ -n "$lo_f" ] || return 0
       lo_l=$(grep '"rate_limits":{' "$lo_f" 2>/dev/null | tail -1)
       [ -n "$lo_l" ] || return 0
@@ -2299,7 +2317,7 @@ limit_hit() { # <워커디렉터리>
   if [ "$lh_a" = codex ] && printf '%s\n' "$lh_l" | LC_ALL=C awk -F '\t' '$2 >= 100 { f = 1 } END { exit !f }'; then
     printf '사용 한도 100%%'; return 0
   fi
-  if { tail -c 20000 "$1/out"; tail -c 20000 "$1/err"; } 2>/dev/null \
+  if { [ "$(meta_get "$1" app_server)" = 1 ] || tail -c 20000 "$1/out"; tail -c 20000 "$1/err"; } 2>/dev/null \
     | grep -Eiq 'usage limit|limit reached|hit your (usage )?limit|rate_limit_error|rate limit exceeded|insufficient_quota'; then
     printf '출력에 한도 문구'; return 0
   fi
@@ -2987,7 +3005,7 @@ DG
 }
 
 # 실행 스크립트 (인자를 따옴표로 보존). exec 라 종료 코드는 run.sh 가 받습니다.
-write_launch() { # <파일> <따옴표로 감싼 인자들> [say | acp <설정 파일> | chain <앞 인자> <뒤 인자>]
+write_launch() { # <파일> <따옴표로 감싼 인자들> [say | acp <설정 파일> | app-server <설정 파일> | chain <앞 인자> <뒤 인자>]
   {
     printf '%s\n' '#!/bin/sh'
     printf '%s\n' '# aw 가 자동으로 만든 실행 스크립트입니다.'
@@ -3023,6 +3041,8 @@ write_launch() { # <파일> <따옴표로 감싼 인자들> [say | acp <설정 �
       printf '  i=0; while [ ! -s %s/tailpid ] && [ "$i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; i=$((i + 1)); done\n' "$sw_q"
       printf '  kill "$(cat %s/tailpid 2>/dev/null)" 2>/dev/null\n' "$sw_q"
       printf '  exit "$rc"\n}\n'
+    elif [ "${3:-}" = app-server ]; then
+      printf 'exec sh %s %s%s\n' "$(shquote "$wd/app-server.sh")" "$(shquote "$4")" "$2"
     elif [ "${3:-}" = chain ]; then
       # aw say (codex): codex exec 는 도는 중에 메시지를 받지 못해, 받아 둔 메시지(chain.q)를 지금 턴이 끝난 뒤
       # 같은 세션으로 이어 돌립니다: codex exec <앞 옵션> resume <세션> <모델·수준> <메시지>. 출력은 이어 붙입니다.
@@ -3437,11 +3457,433 @@ done
 ACPW
 }
 
+# codex exec 인자와 stdin 을 app-server 명령, 스레드 설정, 첫 입력으로 옮깁니다.
+# cmd 와 args 에는 원래 exec 인자를 남깁니다 (resume, handoff, pick 폴백).
+app_server_plan() { # <설정 파일> <stdin 파일> <최종 인자...>
+  aps_conf=$1; aps_stdin=$2; shift 2
+  aps_why='codex exec --json 명령만 옮길 수 있습니다'
+  [ "${1##*/}" = codex ] && [ "${2:-}" = exec ] || return 1
+  aps_words=$(qwords "$1" app-server --listen stdio://); shift 2
+  aps_method=thread/start; aps_sid=''; aps_cwd=$dir
+  aps_model=''; aps_sandbox=''; aps_bypass=0; aps_git=0; aps_json=0; aps_ephemeral=0
+  aps_prompt=''; aps_prompt_set=0; aps_positional=0
+  while [ $# -gt 0 ]; do
+    aps_opt=$1; shift
+    aps_why="옮기지 못하는 옵션 또는 인자: ${aps_opt%%=*}"
+    if [ "$aps_positional" -eq 0 ]; then
+      case "$aps_opt" in
+        --) aps_positional=1; continue ;;
+        --json) aps_json=1; continue ;;
+        --skip-git-repo-check) aps_git=1; continue ;;
+        --dangerously-bypass-approvals-and-sandbox) aps_bypass=1; continue ;;
+        --ephemeral) aps_ephemeral=1; continue ;;
+        --strict-config) aps_words="$aps_words $(shquote "$aps_opt")"; continue ;;
+        -m | --model | -s | --sandbox | -C | --cd | -c | --config | --enable | --disable | --color)
+          [ $# -gt 0 ] || return 1
+          aps_val=$1; shift ;;
+        --model=* | --sandbox=* | --cd=* | --config=* | --enable=* | --disable=* | --color=*)
+          aps_val=${aps_opt#*=}; aps_opt=${aps_opt%%=*} ;;
+      esac
+      case "$aps_opt" in
+        -m | --model) aps_model=$aps_val; [ -n "$aps_model" ] || return 1; continue ;;
+        -s | --sandbox)
+          case "$aps_val" in read-only | workspace-write | danger-full-access) aps_sandbox=$aps_val ;; *) return 1 ;; esac
+          continue ;;
+        -C | --cd) aps_cwd=$aps_val; continue ;;
+        -c | --config | --enable | --disable)
+          aps_words="$aps_words $(qwords "$aps_opt" "$aps_val")"; continue ;;
+        --color)
+          case "$aps_val" in always | never | auto) continue ;; *) return 1 ;; esac ;;
+        resume | fork)
+          [ "$aps_prompt_set" -eq 0 ] && [ "$aps_method" = thread/start ] && [ $# -gt 0 ] || return 1
+          case "$1" in '' | -* | *[!A-Za-z0-9_-]*) return 1 ;; esac
+          aps_method="thread/$aps_opt"; aps_sid=$1; shift; continue ;;
+        review | help) return 1 ;;
+        -) ;;
+        -*) return 1 ;;
+      esac
+    fi
+    aps_why='프롬프트 인자를 하나로 정할 수 없습니다'
+    [ "$aps_prompt_set" -eq 0 ] || return 1
+    aps_prompt=$aps_opt; aps_prompt_set=1
+  done
+
+  aps_why='codex exec 에 --json 이 필요합니다'
+  [ "$aps_json" -eq 1 ] || return 1
+  aps_why='이어하기와 --ephemeral 을 함께 옮길 수 없습니다'
+  [ "$aps_ephemeral" -eq 0 ] || [ "$aps_method" = thread/start ] || return 1
+  aps_why='Codex 작업 디렉터리를 열 수 없습니다'
+  aps_cwd=$(CDPATH= cd -- "$dir" && CDPATH= cd -- "$aps_cwd" && pwd) || return 1
+  aps_why='Git 저장소 밖에서는 --skip-git-repo-check 가 필요합니다'
+  [ "$aps_git" -eq 1 ] || git -C "$aps_cwd" rev-parse --git-dir >/dev/null 2>&1 || return 1
+
+  if [ "$aps_prompt_set" -eq 0 ] || [ "$aps_prompt" = - ]; then
+    aps_input=$(json_text < "$aps_stdin")
+  else
+    aps_why='표준 입력 파일과 인자 프롬프트를 함께 옮길 수 없습니다'
+    [ "$aps_stdin" = /dev/null ] || return 1
+    aps_input=$(printf '%s' "$aps_prompt" | json_text)
+  fi
+  aps_why='비어 있는 프롬프트는 옮길 수 없습니다'
+  [ -n "$aps_input" ] || return 1
+
+  aps_params='"cwd":"'"$(printf '%s' "$aps_cwd" | json_text)"'"'
+  [ -n "$aps_model" ] && aps_params="$aps_params,"'"model":"'"$(printf '%s' "$aps_model" | json_text)"'"'
+  if [ "$aps_bypass" -eq 1 ]; then
+    aps_sandbox=danger-full-access
+    aps_params="$aps_params,"'"approvalPolicy":"never"'
+  fi
+  [ -n "$aps_sandbox" ] && aps_params="$aps_params,"'"sandbox":"'"$aps_sandbox"'"'
+  [ "$aps_ephemeral" -eq 1 ] && aps_params="$aps_params,"'"ephemeral":true'
+  [ -n "$aps_sid" ] && aps_params="$aps_params,"'"threadId":"'"$aps_sid"'","excludeTurns":true'
+  aps_why='app-server 설정을 저장할 수 없습니다'
+  {
+    printf 'OPEN_METHOD=%s\n' "$(shquote "$aps_method")"
+    printf 'OPEN_PARAMS=%s\n' "$(shquote "$aps_params")"
+    printf 'CLIENT_VERSION=%s\n' "$(shquote "$AW_VERSION")"
+  } > "$aps_conf" && printf '%s\n' "$aps_input" > "$aps_conf.prompt"
+}
+
+# app-server 는 한 줄에 JSON 객체 하나를 출력합니다. 최상위와 바로 아래의 필드를
+# 읽어 응답과 알림을 가르고, 사용자에게는 codex exec 와 같은 형태의 사건을 남깁니다.
+write_app_server_events() { # <파일>
+  cat > "$1" <<'APP_EVENTS'
+function trim(s) { sub(/^[ \t\r\n]+/, "", s); return s }
+function stringlen(s) { return match(s, /^"([^"\\]|\\.)*"/) ? RLENGTH : 0 }
+function valuelen(s,   i, c, depth, n) {
+  c = substr(s, 1, 1)
+  if (c == "\"") return stringlen(s)
+  if (c != "{" && c != "[") return match(s, /^[^]}, \t\r\n]+/) ? RLENGTH : 0
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\"") {
+      n = stringlen(substr(s, i))
+      if (!n) return 0
+      i += n - 1
+    } else if (c == "{" || c == "[") depth++
+    else if (c == "}" || c == "]") { if (--depth == 0) return i }
+  }
+  return 0
+}
+function field(s, key,   n, k) {
+  if (substr(s, 1, 1) != "{") return ""
+  s = trim(substr(s, 2))
+  while ((n = stringlen(s)) > 0) {
+    k = substr(s, 2, n - 2)
+    s = trim(substr(trim(substr(s, n + 1)), 2))
+    n = valuelen(s)
+    if (k == key) return substr(s, 1, n)
+    s = trim(substr(s, n + 1))
+    if (substr(s, 1, 1) != ",") break
+    s = trim(substr(s, 2))
+  }
+  return ""
+}
+function bare(s) { return s ~ /^"/ ? substr(s, 2, length(s) - 2) : s }
+function display(line) { print line; fflush() }
+function event(kind, id, value) {
+  print kind "\t" id "\t" value >> events
+  fflush(events)
+}
+function message(item,   id, text) {
+  id = field(item, "id"); text = field(item, "text")
+  if (id == "" || text == "" || id in shown) return
+  shown[id] = 1
+  display("{\"type\":\"item.completed\",\"item\":{\"id\":" id ",\"type\":\"agent_message\",\"text\":" text "}}")
+}
+function final_messages(items,   n, item, phase) {
+  items = trim(substr(items, 2))
+  while (substr(items, 1, 1) == "{" && (n = valuelen(items)) > 0) {
+    item = substr(items, 1, n); phase = field(item, "phase")
+    if (field(item, "type") == "\"agentMessage\"" && phase != "\"commentary\"") message(item)
+    items = trim(substr(items, n + 1))
+    if (substr(items, 1, 1) != ",") break
+    items = trim(substr(items, 2))
+  }
+}
+function limits(x,   i, w, name, n, r) {
+  printf "%s", "" > rate_tmp
+  for (i = 1; i <= 2; i++) {
+    w = field(x, (i == 1 ? "primary" : "secondary"))
+    n = field(w, "usedPercent")
+    if (n == "") continue
+    name = field(w, "windowDurationMins"); r = field(w, "resetsAt")
+    printf "w%s\t%d\t%s\n", (name == "null" ? "" : name), n, (r == "null" ? "" : r) > rate_tmp
+  }
+  close(rate_tmp)
+  if (system("mv -f \"$APP_WORKER_DIR/app.rates.tmp\" \"$APP_WORKER_DIR/app.rates\"") != 0) exit 1
+}
+function errorlog(e,   msg, code, data) {
+  msg = field(e, "message"); code = field(e, "codexErrorInfo")
+  if (code == "" || code == "null") {
+    data = field(e, "data"); code = field(data, "codexErrorInfo")
+  }
+  if (code ~ /"(usageLimitExceeded|rateLimitExceeded|apiKeySpendLimitExceeded|projectSpendLimitExceeded|organizationSpendLimitExceeded)"/) {
+    print "status\trejected" > limitfile
+    close(limitfile)
+  }
+  if (msg != "" || code != "") {
+    print "aw app-server: " bare(msg) (code == "" || code == "null" ? "" : " (" bare(code) ")") >> err
+    close(err)
+  }
+}
+BEGIN {
+  root = ENVIRON["APP_WORKER_DIR"]
+  events = root "/app.events"; err = root "/err"
+  rate_tmp = root "/app.rates.tmp"; limitfile = root "/app.limit"
+}
+{
+  id = field($0, "id"); method = bare(field($0, "method")); p = field($0, "params")
+  if (id != "" && method != "") {
+    event("request", id, method)
+  } else if (id ~ /^"aw-[0-9]+"$/) {
+    r = field($0, "result"); e = field($0, "error")
+    if (e != "" && e != "null") {
+      msg = bare(field(e, "message"))
+      if (tolower(msg) ~ /no active turn|expected active turn id/ ||
+          e ~ /"activeTurnNotSteerable"/) event("retry", bare(id), "")
+      else { errorlog(e); event("error", bare(id), "") }
+    } else {
+      sid = field(field(r, "thread"), "id")
+      tid = field(field(r, "turn"), "id")
+      if (tid == "") tid = field(r, "turnId")
+      if (sid != "") display("{\"type\":\"thread.started\",\"thread_id\":" sid "}")
+      event("ok", bare(id), bare(sid != "" ? sid : tid))
+    }
+  } else if (method == "turn/started" || method == "turn/completed") {
+    turn = field(p, "turn"); tid = field(turn, "id")
+    status = bare(field(turn, "status"))
+    if (method == "turn/started") {
+      display("{\"type\":\"turn.started\",\"turn_id\":" tid "}")
+    } else {
+      e = field(turn, "error")
+      if (status == "completed") final_messages(field(turn, "items"))
+      else if (status == "failed") errorlog(e)
+      kind = (status == "completed" ? "completed" : "failed")
+      display("{\"type\":\"turn." kind "\",\"turn_id\":" tid ",\"status\":\"" status "\"}")
+      event("completed", bare(tid), status)
+    }
+  } else if (method == "item/started" || method == "item/completed") {
+    item = field(p, "item"); type = bare(field(item, "type"))
+    kind = (method == "item/started" ? "started" : "completed")
+    data = ""
+    if (type == "agentMessage" && kind == "completed") {
+      message(item)
+    } else if (type == "commandExecution") {
+      data = "\"type\":\"command_execution\",\"command\":" field(item, "command")
+    } else if (type == "fileChange" && kind == "completed") {
+      data = "\"type\":\"file_change\",\"changes\":" field(item, "changes")
+    }
+    if (data != "") display("{\"type\":\"item." kind "\",\"item\":{\"id\":" field(item, "id") "," data "}}")
+  } else if (method == "thread/tokenUsage/updated") {
+    display("{\"type\":\"thread.token_usage\"}")
+  } else if (method == "account/rateLimits/updated") {
+    limits(field(p, "rateLimits"))
+  } else if (method == "error" && field(p, "willRetry") == "false") {
+    errorlog(field(p, "error"))
+  }
+}
+END { event("eof", "", "") }
+APP_EVENTS
+}
+
+write_app_server_lock() { # <파일>
+  cat > "$1" <<'APP_LOCK'
+# 심볼릭 링크 하나로 잠금과 주인(PID, 프로세스 시작 시각)을 함께 게시합니다.
+app_lock_owner=''
+app_lock_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null; }
+app_lock_try() {
+  [ ! -d "$1" ] || return 1
+  if [ -z "${app_lock_owner:-}" ]; then
+    app_lock_owner="$$:$(app_lock_start "$$" || :)"
+  fi
+  ln -s "$app_lock_owner" "$1" 2>/dev/null
+}
+app_lock_release() {
+  [ "$(readlink "$1" 2>/dev/null || :)" = "$app_lock_owner" ] || return 0
+  rm -f "$1"
+}
+# 클라이언트와 그 종료를 기다린 run.sh 만 회수합니다. 둘은 동시에 회수하지 않습니다.
+app_lock_reap() {
+  al_owner=$(readlink "$1" 2>/dev/null) || return 0
+  case "$al_owner" in *:*) ;; *) return 0 ;; esac
+  al_pid=${al_owner%%:*}
+  case "$al_pid" in '' | 0 | *[!0-9]*) return 0 ;; esac
+  if kill -0 "$al_pid" 2>/dev/null; then
+    al_old=${al_owner#*:}
+    al_start=$(app_lock_start "$al_pid") || return 0
+    [ -n "$al_old" ] && [ -n "$al_start" ] && [ "$al_start" != "$al_old" ] || return 0
+  fi
+  [ "$(readlink "$1" 2>/dev/null || :)" = "$al_owner" ] || return 0
+  rm -f "$1"
+}
+app_lock_nap() { sleep 0.1 2>/dev/null || sleep 1; }
+app_lock_wait() {
+  until app_lock_try "$1"; do
+    app_lock_reap "$1"
+    app_lock_nap
+  done
+}
+APP_LOCK
+}
+
+write_app_server_client() { # <파일>
+  cat > "$1" <<'APP_CLIENT'
+#!/bin/sh
+# aw app-server 클라이언트. inbox 는 서버에 보낸 요청, app.queue 는 aw say 로 받은 메시지입니다.
+set -eu
+W=${1%/*}; . "$1"; prompt_file="$1.prompt"; shift
+. "$W/app-lock.sh"
+I="$W/inbox"; queue="$W/app.queue"; lock="$W/inbox.lock"; tab=$(printf '\t')
+app_lock_wait "$lock"
+rm -f "$W/app.in" "$W/app.out" "$W/app.rates" "$W/app.rates.tmp" "$W/app.limit" "$W/app.session"
+: > "$I"; : > "$W/app.events"; : > "$W/err"
+delivered=$(cat "$W/app.delivered")
+mkfifo "$W/app.in" "$W/app.out"
+tail -n +1 -f "$I" > "$W/app.in" 2>> "$W/err" &
+feed_pid=$!
+"$@" < "$W/app.in" > "$W/app.out" 2>> "$W/err" &
+server_pid=$!
+APP_WORKER_DIR="$W" LC_ALL=C awk -f "$W/app-server.awk" < "$W/app.out" > "$W/out" 2>> "$W/err" &
+reader_pid=$!
+exec 3< "$W/app.events"
+printf '%s\n' "$server_pid" > "$W/pid"
+rm -f "$W/inbox.closed"
+app_lock_release "$lock"
+
+send() { printf '%s\n' "$1" >> "$I"; }
+close_input() {
+  if [ -n "$feed_pid" ]; then
+    kill "$feed_pid" 2>/dev/null || :
+    wait "$feed_pid" 2>/dev/null || :
+    feed_pid=''
+  fi
+}
+cleanup() {
+  close_input
+  for child in "$server_pid" "$reader_pid"; do
+    [ -n "$child" ] || continue
+    kill "$child" 2>/dev/null || :
+  done
+  rm -f "$W/app.in" "$W/app.out"
+}
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+fail() { printf 'aw app-server: %s\n' "$*" >> "$W/err"; exit 1; }
+
+seq=0; pending=''; sid=''; turn_id=''; end_id=''; status=''; blocked=''
+message=''; mode=''; first=1; reap_tick=0
+request() {
+  pending=$1; seq=$((seq + 1)); request_id="aw-$seq"; sent_at=$(date +%s)
+  send '{"id":"'"$request_id"'","method":"'"$pending"'","params":{'"$2"'}}'
+}
+start_turn() {
+  request turn/start '"threadId":"'"$sid"'","input":[{"type":"text","text":"'"$1"'","text_elements":[]}]'
+}
+ack_message() {
+  delivered=$((delivered + 1))
+  printf '%s\n' "$delivered" > "$W/app.delivered.tmp"
+  mv "$W/app.delivered.tmp" "$W/app.delivered"
+  message=''
+}
+reply() {
+  [ "$event_id" = "$request_id" ] || return 0
+  method=$pending; pending=''
+  if [ "$event" = retry ]; then
+    case "$method" in turn/steer | turn/interrupt) blocked=$turn_id; return 0 ;; esac
+  fi
+  [ "$event" = ok ] || fail "$method 요청이 실패했습니다"
+  case "$method" in
+    initialize)
+      send '{"method":"initialized"}'
+      request "$OPEN_METHOD" "$OPEN_PARAMS" ;;
+    thread/*)
+      sid=$value
+      [ -n "$sid" ] || fail "$method 응답에 스레드 ID 가 없습니다"
+      printf '%s\n' "$sid" > "$W/app.session"
+      start_turn "$(cat "$prompt_file")" ;;
+    turn/start)
+      [ -n "$value" ] || fail 'turn/start 응답에 턴 ID 가 없습니다'
+      turn_id=$value
+      [ "$end_id" != "$turn_id" ] || turn_id=''
+      if [ "$first" -eq 1 ]; then first=0; else ack_message; fi ;;
+    turn/steer) ack_message ;;
+    turn/interrupt) blocked=$turn_id ;;
+  esac
+}
+
+request initialize '"clientInfo":{"name":"agent-worker","version":"'"$CLIENT_VERSION"'"}'
+while :; do
+  while IFS="$tab" read -r event event_id value <&3; do
+    case "$event" in
+      ok | retry | error) reply ;;
+      completed)
+        end_id=$event_id; status=$value
+        [ "$turn_id" != "$end_id" ] || turn_id='' ;;
+      request)
+        # 확인을 대신 받을 사람이 없으므로 서버의 대화형 요청에는 오류로 응답합니다.
+        send '{"id":'"$event_id"',"error":{"code":-32601,"message":"Interactive request is not supported by aw"}}' ;;
+      eof) fail 'app-server 가 표준 입력을 닫기 전에 끝났습니다' ;;
+    esac
+  done
+  kill -0 "$reader_pid" 2>/dev/null || fail 'app-server 출력을 읽는 프로세스가 끝났습니다'
+  if [ -n "$pending" ]; then
+    [ "$(( $(date +%s) - sent_at ))" -lt 120 ] || fail "$pending 에 응답이 없습니다"
+  elif [ "$first" -eq 0 ]; then
+    if [ -z "$message" ]; then
+      next="$queue/$((delivered + 1))"
+      if [ -f "$next" ]; then
+        IFS="$tab" read -r mode message < "$next"
+      elif [ -z "$turn_id" ]; then
+        # aw say 가 메시지를 올리는 동안에는 마지막 턴이 끝나도 입력을 닫지 않습니다.
+        if app_lock_try "$lock"; then
+          [ -f "$next" ] || : > "$W/inbox.closed"
+          app_lock_release "$lock"
+        fi
+      fi
+    fi
+    [ ! -f "$W/inbox.closed" ] || break
+    if [ -n "$message" ]; then
+      if [ -z "$turn_id" ]; then
+        start_turn "$message"
+      elif [ "$turn_id" != "$blocked" ]; then
+        if [ "$mode" = interrupt ]; then
+          request turn/interrupt '"threadId":"'"$sid"'","turnId":"'"$turn_id"'"'
+        else
+          request turn/steer '"threadId":"'"$sid"'","expectedTurnId":"'"$turn_id"'","input":[{"type":"text","text":"'"$message"'","text_elements":[]}]'
+        fi
+      fi
+    fi
+  fi
+  if [ -L "$lock" ]; then
+    reap_tick=$(( (reap_tick + 1) % 10 ))
+    [ "$reap_tick" -ne 0 ] || app_lock_reap "$lock"
+  fi
+  app_lock_nap
+done
+
+close_input
+closed_at=$(date +%s)
+while kill -0 "$server_pid" 2>/dev/null; do
+  [ "$(( $(date +%s) - closed_at ))" -lt 10 ] || fail '표준 입력을 닫은 뒤에도 app-server 가 끝나지 않았습니다'
+  app_lock_nap
+done
+server_code=0; wait "$server_pid" || server_code=$?; server_pid=''
+reader_code=0; wait "$reader_pid" || reader_code=$?; reader_pid=''
+[ "$server_code" -eq 0 ] || fail "app-server 가 종료 코드 $server_code 로 끝났습니다"
+[ "$reader_code" -eq 0 ] || fail 'app-server 출력을 읽지 못했습니다'
+trap - 0
+rm -f "$W/app.in" "$W/app.out"
+[ "$status" = completed ] || fail "마지막 턴이 ${status:-알 수 없는 상태}로 끝났습니다"
+APP_CLIENT
+}
+
 cmd_run() {
   name=''; dir=''; worktree=''; stdin_file='/dev/null'; tag=''; profile=''
   envs=''; max_tokens=''; no_defaults="${AW_NO_DEFAULTS:-0}"; added=''; mdropped=''; pdropped=''
   # agy·devin 은 기본이 ACP 입니다 (끄려면 --no-acp, 늘: AW_ACP=0). agy 는 계정 폴더 옵션도 ACP 에만 공식으로 있습니다.
   no_say="${AW_NO_SAY:-0}"; acp="${AW_ACP:-1}"; acp_flag=0; no_token="${AW_NO_TOKEN:-0}"
+  app_server="${AW_APP_SERVER:-0}"; app_server_flag=0
   no_brief="${AW_NO_BRIEF:-0}"; briefed=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -3459,6 +3901,8 @@ cmd_run() {
       --no-say)          no_say=1; shift ;;
       --acp)             acp=1; acp_flag=1; shift ;;
       --no-acp)          acp=0; shift ;;
+      --app-server)      app_server=1; app_server_flag=1; shift ;;
+      --no-app-server)   app_server=0; app_server_flag=0; shift ;;
       --no-token)        no_token=1; shift ;;
       -h | --help) usage; return 0 ;;
       -*) die "알 수 없는 옵션: $1   (aw help)" ;;
@@ -3703,12 +4147,31 @@ cmd_run() {
     fi
   fi
 
-  # codex 는 도는 중에 메시지를 못 받아, aw say 로 받은 것을 지금 턴이 끝난 뒤 같은 세션으로 이어 돌립니다 (chain_plan).
+  app_mode=0; fb_app=''; app_note=''
+  if [ "$app_server" = 1 ]; then
+    if app_server_plan "$wd/app.conf" "$stdin_file" "$@"; then
+      app_mode=1; app_words=$aps_words
+      mkdir "$wd/app.queue"
+      printf '0\n' > "$wd/app.delivered"
+      write_app_server_lock "$wd/app-lock.sh"
+      write_app_server_client "$wd/app-server.sh"
+      write_app_server_events "$wd/app-server.awk"
+      if [ -n "$fb_words" ]; then
+        fb_app=$(eval "set -- $fb_words"; app_server_plan "$wd/app.fallback.conf" "$stdin_file" "$@" && printf '%s' "$aps_words") || fb_app=''
+      fi
+    elif [ "$app_server_flag" -eq 1 ]; then
+      app_note="$aps_why. 원래 명령으로 띄웁니다"
+    fi
+  fi
+
+  # codex exec 는 aw say 로 받은 것을 지금 턴이 끝난 뒤 같은 세션으로 이어 돌립니다 (chain_plan).
   chain_mode=0
-  if [ "$acp_mode" -eq 0 ] && [ "$say_mode" -eq 0 ] && [ "${no_say:-0}" -ne 1 ] && chain_plan "$n_user" "$@"; then
+  if [ "$app_mode" -eq 0 ] && [ "$acp_mode" -eq 0 ] && [ "$say_mode" -eq 0 ] && [ "${no_say:-0}" -ne 1 ] && chain_plan "$n_user" "$@"; then
     chain_mode=1; mkdir -p "$wd/chain.q"
   fi
-  if [ "$acp_mode" -eq 1 ]; then
+  if [ "$app_mode" -eq 1 ]; then
+    write_launch "$wd/launch.sh" "$app_words" app-server "$wd/app.conf"
+  elif [ "$acp_mode" -eq 1 ]; then
     write_launch "$wd/launch.sh" "$acp_words" acp "$wd/acp.conf"
   elif [ "$chain_mode" -eq 1 ]; then
     write_launch "$wd/launch.sh" "$rw_words" chain "$ch_pre" "$ch_post"
@@ -3716,7 +4179,9 @@ cmd_run() {
     write_launch "$wd/launch.sh" "$rw_words" $say_flag
   fi
   if [ -n "$fb_words" ]; then
-    if [ -n "$fb_acp" ]; then
+    if [ -n "$fb_app" ]; then
+      write_launch "$wd/fallback.sh" "$fb_app" app-server "$wd/app.fallback.conf"
+    elif [ -n "$fb_acp" ]; then
       write_launch "$wd/fallback.sh" "$fb_acp" acp "$wd/acp.fallback.conf"
     else
       write_launch "$wd/fallback.sh" "$fb_words" $say_flag
@@ -3735,9 +4200,26 @@ cmd_run() {
     # setsid(또는 perl 의 POSIX::setsid)로 띄우면 이 스크립트가 세션/그룹 리더라 $$ 가 곧 PGID 입니다.
     # nohup 폴백은 새 그룹을 만들지 않으므로(= aw 자신의 그룹) 남기지 않습니다.
     [ "$leader" -eq 1 ] && printf 'printf "%%s\\n" "$$" > %s/pgid\n' "$(shquote "$wd")"
+    if [ "$app_mode" -eq 1 ]; then
+      printf 'app_dir=%s\n' "$(shquote "$wd")"
+      cat <<'APP_RUN'
+. "$app_dir/app-lock.sh"
+app_lock="$app_dir/inbox.lock"
+app_seal() {
+  app_lock_wait "$app_lock"
+  : > "$app_dir/inbox.closed"
+}
+APP_RUN
+    fi
     printf 'st=$(date +%%s)\n'
     printf 'sh %s\n' "$(shquote "$wd/launch.sh")"
     printf 'code=$?\n'
+    fb_clock='$(date +%s)'
+    if [ "$app_mode" -eq 1 ] && [ -n "$fb_words" ]; then
+      printf 'app_ended=$(date +%%s)\n'
+      fb_clock='$app_ended'
+    fi
+    [ "$app_mode" -eq 0 ] || printf 'app_seal\n'
     # ACP 워커의 agy 는 입력이 닫히면 늘 코드 0 으로 끝나서(실측) 클라이언트의 판정(acp.exit)을 씁니다.
     # 판정 없이 끝났으면(도중에 죽음, 답 없이 끝냄) 코드가 0 이어도 실패입니다.
     acp_av="if [ -f $(shquote "$wd/acp.exit") ]; then code=\$(cut -d ' ' -f1 < $(shquote "$wd/acp.exit")); elif [ \"\$code\" -eq 0 ]; then code=1; fi"
@@ -3745,15 +4227,35 @@ cmd_run() {
     # aw pick 이 고른 모델을 에이전트가 거부하면(없는 모델, 권한 없음 등) 모델 옵션 없이 한 번 더 돌립니다.
     # 실측: claude, codex, agy, devin, kiro-cli 모두 0~6초 안에 코드 1 과 모델 탓이라는 문구를 남깁니다.
     if [ -n "$fb_words" ]; then
-      printf 'if [ "$code" -ne 0 ] && [ $(( $(date +%%s) - st )) -le %s ] && grep -Eiq %s %s %s 2>/dev/null; then\n' \
-        "$PICK_FALLBACK_SECS" "$(shquote "$PICK_MODEL_REJECTED")" "$(shquote "$wd/out")" "$(shquote "$wd/err")"
+      fb_re=$PICK_MODEL_REJECTED
+      [ "$app_mode" -eq 0 ] || fb_re="$fb_re|modelNotFound"
+      printf 'if [ "$code" -ne 0 ] && [ $(( %s - st )) -le %s ] && grep -Eiq %s %s %s 2>/dev/null; then\n' \
+        "$fb_clock" "$PICK_FALLBACK_SECS" "$(shquote "$fb_re")" "$(shquote "$wd/out")" "$(shquote "$wd/err")"
+      if [ "$app_mode" -eq 1 ] && [ -z "$fb_app" ]; then
+        cat <<'APP_FALLBACK'
+  if [ -f "$app_dir/app.queue/$(( $(cat "$app_dir/app.delivered") + 1 ))" ]; then
+    printf '%s\n' 'aw app-server: 전달하지 못한 메시지가 남아 exec 로 다시 띄울 수 없습니다 (app.queue)' >> "$app_dir/err"
+  else
+APP_FALLBACK
+      fi
       printf '  mv %s %s; mv %s %s\n' "$(shquote "$wd/out")" "$(shquote "$wd/out.model")" "$(shquote "$wd/err")" "$(shquote "$wd/err.model")"
       printf '  mv %s %s; mv %s %s\n' "$(shquote "$wd/cmd.fallback")" "$(shquote "$wd/cmd")" "$(shquote "$wd/cmd.orig.fallback")" "$(shquote "$wd/cmd.orig")"
       printf '  mv %s %s; mv %s %s\n' "$(shquote "$wd/args.orig.fallback")" "$(shquote "$wd/args.orig")" "$(shquote "$wd/args.fallback")" "$(shquote "$wd/args")"
       printf '  printf "pick_fallback=%%s\\n" "$code" >> %s\n' "$(shquote "$wd/meta")"
+      if [ "$app_mode" -eq 1 ]; then
+        # 폴백은 잠금 안에서 기록을 갈아 끼웁니다. 새 클라이언트는 전송 대기열과 전달 수를 이어받습니다.
+        fb_meta=$(shquote "$wd/meta"); fb_tmp=$(shquote "$wd/meta.fallback")
+        fb_drop='^rollout='
+        [ -n "$fb_app" ] || fb_drop='^(rollout|app_server|app_no_say)='
+        printf '  sed -E %s %s > %s && mv %s %s\n' "$(shquote "/$fb_drop/d")" "$fb_meta" "$fb_tmp" "$fb_tmp" "$fb_meta"
+        [ -n "$fb_app" ] || printf '  rm -f %s\n' "$(shquote "$wd/inbox")"
+        printf '  app_lock_release "$app_lock"\n'
+      fi
       printf '  sh %s\n' "$(shquote "$wd/fallback.sh")"
       printf '  code=$?\n'
+      [ "$app_mode" -eq 0 ] || printf '  app_seal\n'
       [ -n "$fb_acp" ] && printf '  %s\n' "$acp_av"
+      [ "$app_mode" -eq 0 ] || [ -n "$fb_app" ] || printf '  fi\n'
       printf 'fi\n'
     fi
     # kiro-cli 는 실제로 못 했어도 코드 0 으로 끝나는 경우가 있습니다 (실측). 그때는 실패(1)로 남기고
@@ -3788,6 +4290,7 @@ KIRO
     printf 'printf "%%s\\n" "$code" > %s/exit.tmp\n' "$(shquote "$wd")"
     printf 'mv %s/exit.tmp %s/exit\n' "$(shquote "$wd")" "$(shquote "$wd")"
     printf 'date +%%s > %s/finished\n' "$(shquote "$wd")"
+    [ "$app_mode" -eq 0 ] || printf 'app_lock_release "$app_lock"\n'
   } > "$wd/run.sh"
 
   # 사람이 읽을 명령 기록 (cmd), 따옴표로 감싼 그대로 (args: aw resume 이 원래 모델·수준을 여기서 읽음)
@@ -3810,6 +4313,10 @@ KIRO
     [ "$say_mode" -eq 1 ] && printf 'say=1\n'
     [ "$acp_mode" -eq 1 ] && printf 'acp=1\n'
     [ "$chain_mode" -eq 1 ] && printf 'say=chain\n'
+    if [ "$app_mode" -eq 1 ]; then
+      printf 'app_server=1\n'
+      [ "$no_say" -ne 1 ] || printf 'app_no_say=1\n'
+    fi
     # --no-acp(또는 AW_ACP=0)로 -p 로 띄운 agy·devin 은 이어서도 -p 로 (aw resume)
     [ "$acp" = 0 ] && case "${1##*/}" in agy | devin) printf 'acp=0\n' ;; esac
     [ -n "$auth_kind" ] && printf 'auth=%s\n' "$auth_kind"
@@ -3868,6 +4375,12 @@ KIRO
   esac
   [ "$say_mode" -eq 1 ] && say "  (도는 중에 메시지 넣기: aw say $name -- '…'   끄려면 --no-say)"
   [ "$chain_mode" -eq 1 ] && say "  (메시지 넣기: aw say $name -- '…' 는 지금 턴이 끝나면 같은 세션으로, --interrupt 는 끊고 바로. 끄려면 --no-say)"
+  if [ "$app_mode" -eq 1 ]; then
+    say "  (Codex app-server 로 띄움. 끄려면 --no-app-server)"
+    [ "$no_say" -eq 1 ] || say "  (같은 턴에 메시지 넣기: aw say $name -- '…')"
+  elif [ -n "$app_note" ]; then
+    warn "  (--app-server: $app_note)"
+  fi
   if [ "$acp_mode" -eq 1 ]; then
     say "  (ACP 로 띄움: $(eval "set -- $acp_words"; printf '%s ' "$@" | sed 's/ $//')${ap_model:+, 모델 $ap_model}${ap_eff:+, 수준 $ap_eff}${ap_sid:+, 세션 $ap_sid 이어서})"
     say "  (도는 중에 메시지 넣기: aw say $name -- '…'   -p 로 띄우려면 --no-acp)"
@@ -3939,7 +4452,8 @@ BEGIN { FS = "\t" }
   # 계정별 사용량(usage_scan)용: 끝난 시각, 폴더, 계정
   if (mode == "acct") { print (fin != "" ? fin : now) "\t" d "\t" pf; next }
   if (mode == "need") {
-    if (hasexit && m["session"] == "" && m["session_scan"] == "") print "scan\t" d
+    if (hasexit && m["session"] == "" && m["session_scan"] == "" &&
+        (m["app_server"] != "1" || rd1(d "/app.session") == "")) print "scan\t" d
     if (st == "failed" && m["limit_checked"] == "" && (ag == "claude" || ag == "codex" || ag == "agy")) print "limit\t" d
     next
   }
@@ -3965,8 +4479,10 @@ BEGIN { FS = "\t" }
       else rsn = q("exit")
     }
   } else if (st == "done") lim = "false"
+  sid = m["session"]
+  if (sid == "" && m["app_server"] == "1") sid = rd1(d "/app.session")
   printf "%s\t{\"name\":%s,\"state\":\"%s\",\"exit\":%s,\"started\":%d,\"finished\":%s,\"elapsed\":%d,\"dir\":%s,\"session\":%s,\"cmd\":%s,\"agent\":%s,\"model\":%s,\"effort\":%s,\"profile\":%s,\"tag\":%s,\"worktree\":%s,\"branch\":%s,\"acp\":%s,\"limit\":%s,\"reason\":%s,\"resets_at\":%s,\"resumed_from\":%s,\"fork_of\":%s,\"handed_from\":%s,\"handed_to\":%s}\n", \
-    started, q(name), st, q(hasexit ? code : ""), started, q(fin), el, q(m["dir"]), q(m["session"]), q(m["cmdline"]), q(ag), q(mo), q(ef2), \
+    started, q(name), st, q(hasexit ? code : ""), started, q(fin), el, q(m["dir"]), q(sid), q(m["cmdline"]), q(ag), q(mo), q(ef2), \
     q(pf), q(m["tag"]), q(m["worktree_moved_to"] != "" ? "" : m["worktree"]), q(m["branch"]), (m["acp"] == "1" ? "true" : "false"), lim, rsn, rs, \
     q(m["resumed_from"]), q(m["fork_of"]), q(m["handed_from"]), q(m["handed_to"])
 }'
@@ -4090,7 +4606,7 @@ cmd_status() {
   [ -n "$(fail_reason_text "$d")" ] && say "  실패 사유: $(fail_reason_text "$d")"
   limit_note "$d" "  "
   token_note "$d" "  "
-  if [ -f "$d/inbox" ] || [ -d "$d/chain.q" ]; then
+  if { [ -f "$d/inbox" ] || [ -d "$d/chain.q" ]; } && [ "$(meta_get "$d" app_no_say)" != 1 ]; then
     st_sc=$(say_counts "$d")
     say "  aw say  : 넣은 메시지 ${st_sc% *}개, 그중 전달 ${st_sc#* }개$( [ -f "$d/exit" ] || printf '   (넣기: aw say %s -- …)' "$(basename "$d")")"
   fi
@@ -4237,11 +4753,19 @@ ACP 로 띄운 agy·devin 워커(기본)에도 넣습니다 (session/prompt). �
 devin 은 끊긴 턴에 삼켜 버림).
 codex(exec)는 도는 턴에 넣을 길이 없어, 받아 두었다가 지금 턴이 끝나면 같은 세션으로 이어 돌립니다
 (codex exec … resume <세션> '메시지', 출력은 이어 붙음). --interrupt 는 지금 턴을 끊고 바로 잇고, --now 는 기본과 같습니다.
+codex app-server (aw run --app-server 또는 AW_APP_SERVER=1)에서는 기본과 --now 가 도는 턴에 메시지를 보냅니다
+(turn/steer). 턴 사이에 받은 메시지는 새 턴으로 보냅니다. --interrupt 는 도는 턴을 끊고 같은 세션에서 새 턴을 시작합니다.
 일을 마치면 워커는 끝납니다(입력을 닫음). 끝난 뒤나 다른 에이전트는 aw resume 으로 같은 세션을 잇습니다.
 U
 }
 
 say_counts() { # <워커디렉터리>  → "넣은 수 전달된 수" (첫 프롬프트는 뺌)
+  if [ "$(meta_get "$1" app_server)" = 1 ]; then
+    sc_n=$(ls "$1/app.queue" 2>/dev/null | wc -l)
+    sc_r=$(cat "$1/app.delivered" 2>/dev/null || printf 0)
+    printf '%d %d' "$((sc_n + 0))" "$((sc_r + 0))"
+    return 0
+  fi
   # codex(이어 돌리기)는 받아 둔 수(chain.n)에서 아직 남은 것(chain.q)을 뺀 것이 넘긴 것입니다.
   if [ -d "$1/chain.q" ]; then
     sc_n=$(cat "$1/chain.n" 2>/dev/null || printf 0)
@@ -4292,9 +4816,12 @@ cmd_say() {
   [ -f "$sy_d/exit" ] && die "$sy_n 은 이미 끝났습니다. 같은 세션으로 이어서 하려면: aw resume $sy_n -- '…'"
   if [ "$(meta_get "$sy_d" acp)" = 1 ]; then say_acp; return 0; fi
   if [ -d "$sy_d/chain.q" ]; then say_chain; return 0; fi
+  sy_app=$(meta_get "$sy_d" app_server)
+  [ "$(meta_get "$sy_d" app_no_say)" != 1 ] || die "$sy_n 은 --no-say 로 띄워 메시지를 받지 않습니다."
   [ -f "$sy_d/inbox" ] || die "$sy_n 은 도는 중에 메시지를 받지 않습니다 (claude stream-json, agy·devin ACP, codex exec 로 띄운 워커만).
    멈추고 같은 세션으로 이으려면: aw stop $sy_n && aw resume $sy_n -- '…'"
   [ "$(state_of "$sy_d")" = running ] || die "$sy_n 은 돌고 있지 않습니다 ($(state_of "$sy_d")). 이으려면: aw resume $sy_n -- '…'"
+  if [ "$sy_app" = 1 ] && [ -f "$sy_d/app-lock.sh" ]; then say_app_server; return 0; fi
   # 감시가 입력을 닫는 것과 겨루지 않게 잠급니다.
   sy_i=0
   until mkdir "$sy_d/inbox.lock" 2>/dev/null; do
@@ -4304,6 +4831,19 @@ cmd_say() {
   if [ -f "$sy_d/inbox.closed" ]; then
     rmdir "$sy_d/inbox.lock"
     die "$sy_n 은 방금 일을 마치고 끝나는 중이라 넣지 못했습니다. 끝나면 같은 세션으로: aw resume $sy_n -- '…'"
+  fi
+  if [ "$sy_app" = 1 ]; then # 기존 클라이언트가 아직 도는 경우의 디렉터리 잠금
+    if [ "$sy_mode" = interrupt ]; then sy_kind=interrupt; else sy_kind=steer; fi
+    sy_next=$(ls "$sy_d/app.queue" | wc -l)
+    sy_temp="$sy_d/app.message.tmp"
+    if ! { printf '%s\t%s\n' "$sy_kind" "$sy_text" > "$sy_temp" &&
+         mv "$sy_temp" "$sy_d/app.queue/$((sy_next + 1))"; }; then
+      rmdir "$sy_d/inbox.lock"
+      die "$sy_n 에 메시지를 저장할 수 없습니다."
+    fi
+    rmdir "$sy_d/inbox.lock"
+    say_app_result
+    return 0
   fi
   case "$sy_mode" in
     interrupt)
@@ -4318,6 +4858,39 @@ cmd_say() {
     now) say "$sy_n: 넣었습니다. 지금 도는 도구가 끝나면 하던 턴을 끊고 이 메시지로 새로 시작합니다." ;;
     *) say "$sy_n: 넣었습니다. 지금 도는 도구가 끝나면 같은 턴 안에서 반영합니다 (바로: --now, --interrupt)." ;;
   esac
+  sy_c=$(say_counts "$sy_d")
+  say "  넣은 메시지 ${sy_c% *}개, 그중 전달 ${sy_c#* }개   (aw peek $sy_n)"
+}
+
+say_app_server() { # cmd_say 의 변수를 씁니다
+  . "$sy_d/app-lock.sh"
+  sy_lock="$sy_d/inbox.lock"; sy_i=0
+  until app_lock_try "$sy_lock"; do
+    sy_i=$((sy_i + 1)); [ "$sy_i" -lt 50 ] || die "inbox 를 잠글 수 없습니다: $sy_lock"
+    app_lock_nap
+  done
+  sy_temp=''
+  trap '[ -z "$sy_temp" ] || rm -f "$sy_temp"; app_lock_release "$sy_lock"' 0
+  [ ! -f "$sy_d/inbox.closed" ] || die "$sy_n 은 방금 일을 마치고 끝나는 중이라 넣지 못했습니다. 끝나면 같은 세션으로: aw resume $sy_n -- '…'"
+  [ "$(state_of "$sy_d")" = running ] || die "$sy_n 은 지금 메시지를 받을 수 없습니다."
+  if [ "$sy_mode" = interrupt ]; then sy_kind=interrupt; else sy_kind=steer; fi
+  sy_next=$(ls "$sy_d/app.queue" | wc -l)
+  sy_temp=$(mktemp "$sy_d/app.message.XXXXXX") || die "$sy_n 에 메시지를 저장할 수 없습니다."
+  # 쓰는 도중 종료되더라도 미완성 메시지가 보이거나 다른 메시지를 덮어쓰지 않게 합니다.
+  printf '%s\t%s\n' "$sy_kind" "$sy_text" > "$sy_temp" &&
+    ln "$sy_temp" "$sy_d/app.queue/$((sy_next + 1))" || die "$sy_n 에 메시지를 저장할 수 없습니다."
+  rm -f "$sy_temp"
+  app_lock_release "$sy_lock"
+  trap - 0
+  say_app_result
+}
+
+say_app_result() {
+  if [ "$sy_kind" = interrupt ]; then
+    say "$sy_n: 넣었습니다. 도는 턴을 끊고 같은 세션에서 이 메시지로 새 턴을 시작합니다."
+  else
+    say "$sy_n: 넣었습니다. 도는 턴에 보내고, 턴이 끝났으면 같은 세션에서 새 턴을 시작합니다."
+  fi
   sy_c=$(say_counts "$sy_d")
   say "  넣은 메시지 ${sy_c% *}개, 그중 전달 ${sy_c#* }개   (aw peek $sy_n)"
 }
@@ -4565,6 +5138,7 @@ resume_usage() {
   -n 이름, -d 경로, --tag 문자열, -e K=V, --max-input-tokens N, --no-defaults, --no-brief, --no-say   aw run 과 같음
   --acp, --no-acp ACP 로 띄운 워커(agy·devin 기본)는 이어서도 ACP, --no-acp 로 띄운 것은 이어서도 -p 입니다.
                   -p 로 돈 agy 워커도 --acp 로, ACP 로 돈 agy 워커도 --no-acp 로 이을 수 있습니다
+  --app-server, --no-app-server  Codex 를 app-server 또는 exec 로 잇습니다. app-server 워커는 이어서도 app-server 입니다.
   --no-token      claude 계정에 넣어 둔 긴 토큰 대신 로그인으로 (--no-token 으로 띄운 워커는 이어서도 그렇게)
 
 --list  이어할 만한 워커를 세션마다 마지막 것 하나씩, 최근에 끝난 순으로 보여 줍니다. 모델·수준, 끝난 지,
@@ -4586,7 +5160,7 @@ cmd_resume() {
   [ -f "$sd/exit" ] || die "$src 은 아직 실행 중입니다. aw wait $src 부터 하세요."
 
   # -- 앞은 aw 옵션, 뒤는 새 프롬프트입니다.
-  opts=''; name=''; dir=''; fork=0; set_m=''; set_e=''; set_prof=''; rs_acp=0; rs_nt=0
+  opts=''; name=''; dir=''; fork=0; set_m=''; set_e=''; set_prof=''; rs_acp=0; rs_nt=0; rs_app=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
@@ -4603,6 +5177,7 @@ cmd_resume() {
       --no-brief)    opts="$opts --no-brief"; shift ;;
       --no-say)      opts="$opts --no-say"; shift ;;
       --acp | --no-acp) opts="$opts $1"; rs_acp=1; shift ;;
+      --app-server | --no-app-server) opts="$opts $1"; rs_app=1; shift ;;
       --no-token) opts="$opts --no-token"; rs_nt=1; shift ;;
       -*) die "aw resume 이 모르는 옵션입니다: $1   (aw resume --help)" ;;
       *) break ;;
@@ -4757,6 +5332,10 @@ ${sid:+session=$sid
   # ACP 로 띄운 워커는 이어서도 ACP 로 (--no-acp 로 끔). -p 의 대화 ID 로도 ACP 세션이 이어집니다 (실측).
   if [ "$rs_acp" -eq 0 ]; then
     case "$(meta_get "$sd" acp)" in 1) opts="$opts --acp" ;; 0) opts="$opts --no-acp" ;; esac
+  fi
+  if [ "$rs_app" -eq 0 ] && [ "$(meta_get "$sd" app_server)" = 1 ]; then
+    # 자동으로 물려받은 실행 방식은 환경변수로 넘겨, 옮기지 못했을 때 경고를 되풀이하지 않습니다.
+    AW_APP_SERVER=1
   fi
   # --no-token(긴 토큰 대신 로그인)으로 띄운 워커는 그대로 잇습니다.
   [ "$rs_nt" -eq 0 ] && [ "$(meta_get "$sd" no_token)" = 1 ] && opts="$opts --no-token"
@@ -5541,7 +6120,7 @@ peek_one() { # <워커디렉터리> <활동 줄 수> <짧게 1/0>
     if [ "$pk_nf" -eq 0 ]; then pk_sum='아직 바뀐 파일 없음'; else pk_sum="파일 ${pk_nf}개 바뀜${pk_det:+ ($pk_det)}"; fi
     say "$(peek_label 'worktree')$pk_sum   $(tilde "$pk_wt")"
   fi
-  if [ -f "$pk_d/inbox" ] || [ -d "$pk_d/chain.q" ]; then
+  if { [ -f "$pk_d/inbox" ] || [ -d "$pk_d/chain.q" ]; } && [ "$(meta_get "$pk_d" app_no_say)" != 1 ]; then
     pk_sc=$(say_counts "$pk_d"); pk_put=${pk_sc% *}; pk_got=${pk_sc#* }
     if [ "$(meta_get "$pk_d" acp)" = 1 ]; then
       [ "$pk_put" -gt 0 ] && say "$(peek_label 'aw say')넣은 메시지 ${pk_put}개 (ACP: 도는 턴에 바로 합쳐짐)"
@@ -6296,7 +6875,7 @@ cmd_pick() {
       -w | --worktree) pk_git=1; pk_opts="$pk_opts -w $(shquote "${2:?--worktree 에 브랜치 이름이 필요합니다}")"; shift 2 ;;
       -n | --name | -e | --env | --tag | --profile | --max-input-tokens)
         pk_opts="$pk_opts $1 $(shquote "${2:?$1 에 값이 필요합니다}")"; shift 2 ;;
-      --no-defaults | --no-brief | --no-say | --acp | --no-acp | --no-token) pk_opts="$pk_opts $1"; shift ;;
+      --no-defaults | --no-brief | --no-say | --acp | --no-acp | --no-token | --app-server | --no-app-server) pk_opts="$pk_opts $1"; shift ;;
       -h | --help) help_topic pick; return 0 ;;
       -*) die "aw pick 이 모르는 옵션입니다: $1   (aw help pick)" ;;
       *) break ;;
@@ -7871,6 +8450,9 @@ aw rm review
 - **claude·codex·kiro-cli 는 프롬프트를 맨 끝 인자로** 둡니다. `aw resume` 이 맨 끝을 프롬프트로 보고 갈아 끼웁니다.
 - **codex 는 git 저장소 밖에서** `--skip-git-repo-check` 가 필요합니다 (프롬프트 앞에):
   `codex exec --json --skip-git-repo-check "작업"`
+- **codex 에서 도는 턴에 말을 넣으려면** `aw run --app-server -- codex exec --json "작업"` 으로 띄웁니다.
+  늘 켜려면 `AW_APP_SERVER=1`, 이번만 끄려면 `--no-app-server` 입니다. 기본은 `exec` 입니다.
+  `aw resume` 은 실행 방식을 물려받고, 최종 답은 `aw result <이름> --field text` 로 꺼냅니다.
 - **agy** 는 `-p='작업'` 처럼 붙여 씁니다. `-p` 가 바로 다음 토큰을 프롬프트로 먹습니다. aw 는 이 명령을 기본으로
   agy 의 ACP(`agy acp`)로 옮겨 띄웁니다. 그래서 도는 중에 `aw say` 로 메시지를 넣을 수 있고(같은 턴에 합쳐 반영),
   `--field response`·`status`·`aw resume` 은 그대로 됩니다. 옮기지 못하면 알리고 `-p` 로 띄웁니다 (`-p` 로: `--no-acp`).
@@ -7960,10 +8542,9 @@ aw wait rv-codex rv-gemini --timeout 100
 - **워커 상태를 기계로 볼 때**는 사람용 출력을 파싱하지 않고 `aw status <이름> --json`, `aw list --json [--state …]` 를
   읽습니다 (`limit`·`reason`·`resets_at` 로 한도에 걸렸는지와 풀리는 시각). 그런 워커가 없으면 종료 코드 4 입니다.
 - **도는 claude·agy·devin·codex 워커의 방향을 바꿀 때**는 멈추지 말고 `aw say <이름> -- '메시지'` 로 같은 세션에 넣습니다.
-  기본은 지금 도는 도구가 끝난 뒤 반영되고, 바로 끊어야 하면 `--interrupt` 입니다. `aw run` 이 `claude -p
-  --output-format stream-json` 을 띄우면 알아서 받을 수 있게 둡니다. agy·devin 워커도 받습니다 (기본이 ACP, `--no-acp` 로 띄운 것은 안 됨). codex(`exec`)는 받아 두었다가 지금 턴이 끝나면
-  같은 세션으로 이어 돌리므로, 바로 바꿔야 하면 `--interrupt`(지금 턴을 끊고 바로 이어 감)를 씁니다. kiro-cli 는 아직 안 됩니다.
-  끝난 워커와 다른 에이전트는 `aw resume`.
+  Claude 는 stream-json, agy 와 devin 은 ACP 로 띄웠을 때 받습니다. Codex 는 기본 `exec` 에서 다음 턴에 이어서
+  반영하고, `--app-server` 로 띄우면 도는 턴에 보냅니다. `--interrupt` 는 도는 턴을 끊고 이 메시지로 잇습니다.
+  끝난 워커와 다른 에이전트는 `aw resume` 으로 잇습니다. 자세히는 `aw help say` 에서 봅니다.
 - 이어서 맡길 만한 워커는 이름과 함께 사용자에게 알려 둡니다. 다음 일에서 `aw resume` 으로 잇기 쉽습니다.
 - 다 쓴 워커는 `aw rm <이름>` 으로, 끝난 것 전부는 `aw clean` 으로 정리합니다. 프로세스가 사라진 워커(`lost`,
   재부팅 전에 띄운 것 포함)만 치우려면 `aw prune` 입니다.

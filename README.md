@@ -151,8 +151,9 @@ if aw wait build test; then echo "둘 다 성공"; else echo "실패한 워커 �
 | `--max-input-tokens N` | 컨텍스트 경고 기준을 직접 지정 (`0`이면 끄기) |
 | `--no-defaults` | 에이전트별 기본 옵션을 붙이지 않음 |
 | `--no-brief` | 워커 지시문을 붙이지 않음 |
-| `--no-say` | claude 를 [도는 중에 메시지를 받게](#도는-중에-메시지-넣기-aw-say) 띄우지 않음 (예전처럼 프롬프트를 인자로) |
+| `--no-say` | Claude와 Codex 워커에서 [메시지 받기](#도는-중에-메시지-넣기-aw-say)를 끔 |
 | `--acp` / `--no-acp` | [ACP 로](#acp-로-띄우기-기본---no-acp-로-끔) 띄움 / `-p` 로 띄움. agy·devin 은 기본이 ACP(늘 `-p` 로: `AW_ACP=0`) |
+| `--app-server` / `--no-app-server` | Codex에서 [app-server로 띄우기](#codex-app-server로-띄우기) 또는 exec로 띄우기. 기본은 exec, 늘 켜려면 `AW_APP_SERVER=1` |
 | `--no-token` | claude 계정에 넣어 둔 [긴 토큰](#claude-의-긴-토큰-claude-setup-token) 대신 로그인으로 (늘: `AW_NO_TOKEN=1`) |
 
 ## 쓰는 법
@@ -210,7 +211,8 @@ aw handoff job --no-ask                # 앞 워커에게 묻지 않고 aw 가 �
 4. **worktree 의 주인을 새 워커로** 옮깁니다. 앞 워커를 `aw rm` 해도 worktree 는 남고, 마지막 주인을 지울 때 지워집니다.
    넘겨받은 워커를 또 넘기면 원래 작업만 다시 적어(`task.txt`) 메모가 겹겹이 쌓이지 않습니다.
 
-- run 옵션 일부를 받습니다: `--profile`, `-e`, `--tag`, `--no-defaults`, `--no-brief`, `--no-acp`, `--no-say`, `--no-token`.
+- 새 워커에 `--profile`, `-e`, `--tag`, `--no-defaults`, `--no-brief`, `--no-acp`, `--no-say`, `--no-token`,
+  `--app-server`, `--no-app-server` 를 넘길 수 있습니다.
 - 기계로: `aw status <새 워커> --json` 의 `handed_from`, 앞 워커의 `handed_to`.
 - **넘기는 대상은 사슬의 끝 워커**입니다. 한 번 넘긴 워커를 주면 넘기지 않고 지금 일을 가진 워커를 알려 줍니다. 앞
   에이전트로 되돌리는 것도 끝 워커를 넘기면 됩니다(`aw handoff A-h1 --to claude`, 새 세션).
@@ -261,7 +263,9 @@ BBB`). `--interrupt` 는 바로
   `codex exec <exec 옵션> resume <세션> <모델·수준> '메시지'`. 출력은 같은 `out` 에 이어 붙고, 메시지 자리에는
   `{"type":"aw.say",…}` 줄이 남습니다. `--interrupt` 는 지금 codex 를 끊고(TERM) 바로 그 메시지로 잇습니다(실측 0.174:
   `sleep 25` 중에 끊고 14초 만에 첫 명령을 기억해 답함). `--now` 는 기본과 같습니다. 끄려면 `aw run --no-say`.
-  도는 턴에 바로 끼워 넣는 `turn/steer` 는 codex 앱 서버에만 있어(스키마로 확인) 다음에 붙일 일로 남겨 두었습니다.
+- **Codex(app-server)**는 `--app-server`로 띄웠을 때 `aw say`와 `aw say --now`를 도는 턴에 보냅니다(`turn/steer`).
+  턴 사이에 받은 메시지는 새 턴에서 시작합니다(`turn/start`). `--interrupt`는 도는 턴을 끊고 같은 세션에서 새 턴을 시작합니다.
+  `aw status`와 `aw peek`의 전달 수는 서버가 메시지를 받았다고 응답하면 늘어납니다.
 - **kiro-cli** 는 ACP(`kiro-cli acp`)가 있지만 아직 다루지 않습니다. 멈추고 `aw resume` 으로 같은 세션을 잇습니다.
 - **`--interrupt` 는 메시지와 함께만** 받습니다. 끊기만 하면 결과가 안 나올 수 있어(그러면 입력을 닫을 때를 모름)
   워커가 끝나지 않을 수 있어서입니다. 그냥 멈추려면 `aw stop` 입니다.
@@ -632,6 +636,25 @@ aw run -n x3 --profile pool -- codex exec --json --approve-for-me "작업"
 
 계정이 여러 개면 `aw run --profile <이름> -- codex …` 로 고릅니다(`CODEX_HOME` 을 그 계정 폴더로,
 [여러 계정](#여러-계정-aw-profile)). codex 자신의 `--profile`(`--` 뒤, 설정 묶음 `<이름>.config.toml`)과는 다른 것입니다.
+
+#### Codex app-server로 띄우기
+
+`--app-server`를 주면 aw가 `codex exec --json` 인자를 `codex app-server`로 옮겨 표준 입출력으로 통신합니다.
+
+```sh
+aw run --app-server -n x4 -- codex exec --json '작업'
+aw say x4 -- '도는 턴에서 이 내용도 반영해 줘'
+aw say x4 --interrupt -- '지금 턴을 끊고 이 요청부터 해 줘'
+aw wait x4 && aw result x4 --field text
+aw resume x4 -- '같은 대화에서 이어서 해 줘'
+```
+
+기본은 `exec` 입니다. 늘 켜려면 `AW_APP_SERVER=1`, 한 번만 끄려면 `--no-app-server`를 줍니다. app-server 워커를
+`aw resume`으로 이을 때도 app-server를 씁니다. `aw resume <이름> --no-app-server -- '작업'`으로 `exec`를 선택할 수 있습니다.
+
+aw의 `--profile`, `CODEX_HOME`, Codex의 모델과 추론 수준, 샌드박스 기본 옵션이 적용됩니다.
+Codex 자체의 `--profile`, `--approve-for-me`, `--output-last-message`처럼 옮길 수 없는 인자가 있으면 원래 `exec` 명령으로
+띄웁니다. `--app-server`를 직접 줬을 때만 그 이유를 표시합니다.
 
 ### kiro-cli — Kiro CLI
 
@@ -1448,6 +1471,7 @@ mytool 128000
 | `handoff.md`, `handoff.prompt`, `task.txt` | (`aw handoff`) 인계 메모, 새 워커에 넣은 프롬프트, 넘겨받은 워커의 원래 작업 |
 | `handoff.gone.<이름>.md`, `handoff.N.md` | (`aw handoff`) 지워진 넘겨받은 워커의 흔적, 다시 넘기기 전의 인계 메모 |
 | `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
+| `app.session`, `app.queue`, `app.delivered` | (Codex app-server) 스레드 ID, `aw say`로 받은 메시지, 서버가 수신을 확인한 수. `inbox`는 서버에 보낸 요청이고, `out`에는 `exec --json` 형식으로 옮긴 턴, 명령, 답이 남습니다. |
 | `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
 상태는 `running`(pid 살아 있음), `done`(코드 0), `failed`(0 아님. kiro-cli 의 거절·권한 거부·오류는 코드 0 이어도
@@ -1528,8 +1552,9 @@ export AW_UPDATE_CHECK=0   # 셸에서 끄기
 | `CLAUDE_PROFILE_SHARED` / `AW_CODEX_SHARED` / `AW_AGY_SHARED` | ([여러 계정](#여러-계정-aw-profile)의 표) | 계정 폴더에서 기본 폴더로 링크해 같이 쓸 것 (공백으로 구분) |
 | `AW_BRIEF` | `~/.config/agent-worker/brief` | 워커 지시문 파일 |
 | `AW_NO_BRIEF` | (없음) | `1` 이면 지시문을 붙이지 않음 |
-| `AW_NO_SAY` | (없음) | `1` 이면 claude 를 도는 중에 메시지를 받게 띄우지 않음 (`--no-say`) |
+| `AW_NO_SAY` | (없음) | `1`이면 Claude와 Codex 워커에서 메시지 받기를 끔 (`--no-say`) |
 | `AW_ACP` | `1` | `0` 이면 agy·devin 을 ACP 대신 `-p` 로 띄움 (`--no-acp` 와 같음) |
+| `AW_APP_SERVER` | `0` | `1`이면 Codex 워커에서 app-server를 켬. 한 번만 끄려면 `--no-app-server` |
 | `AW_UPDATE_CHECK` | `1` | `0` 이면 [새 버전 확인](#새-버전-확인과-올리기-aw-update)을 하지 않음 (`aw version --check off` 는 이 컴퓨터에 저장) |
 | `AW_UPDATE_EVERY` / `AW_UPDATE_URL` / `AW_INSTALL_URL` | `86400` / GitHub 의 `aw` / GitHub 의 `install.sh` | 새 버전을 묻는 간격(초), 물을 주소, `aw update` 가 받을 설치 스크립트 |
 | `AW_TOKENS` | `~/.config/agent-worker/tokens` | claude 의 긴 토큰을 계정마다 두는 곳 (`aw profile token`) |
