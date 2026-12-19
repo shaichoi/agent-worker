@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.31.1
+AW_VERSION=0.32.0
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -49,6 +49,7 @@ aw — 아무 CLI 명령이나 백그라운드 워커로 돌리고 추적합니�
   aw handoff <이름> [--to 에이전트[:모델]]   같은 폴더·worktree 에서 새 세션의 워커로 교체 (인계 메모를 넘김)
   aw logs|errs <이름> [-f] [-n N]      표준 출력 / 표준 오류
   aw peek [이름...]                    지금 도는 명령, 최근 활동, worktree 변경
+  aw follow <이름> [-n 줄수]           한 워커의 말과 도구 호출을 끝날 때까지 이어 보기
   aw watch [이름...] [-i 초]           peek 을 몇 초마다 다시 그림 (사람이 보는 용)
   aw status <이름> [--json]            상세 정보 (--json: aw list --json 의 한 줄과 같은 객체)
   aw stop|rm <이름...>                 중단 / 기록 삭제
@@ -86,9 +87,8 @@ wait 종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 시간 초과 /
 자세히
   aw help agents    에이전트별 호출법과 주의할 점   aw help say    메시지 넣기와 턴 중단
   aw help defaults  자동으로 붙는 옵션 (권한, 모델)
-  aw help files     워커 기록 파일 구조
-  aw help limits    프롬프트 크기와 컨텍스트 한도
-  aw help peek      진행 상황 보기: 각 줄의 뜻, 생각 중·조용함, wait --idle
+  aw help files     워커 기록 파일 구조   aw help limits    프롬프트 크기와 컨텍스트 한도
+  aw help peek      진행 상황과 조용함    aw help follow    말과 도구 호출 따라 읽기
   aw help brief     워커 지시문: 붙는 곳, 끄는 법, 예상 소요 시간
   aw help pick      (실험용) 에이전트 고르기: 켜고 끄기, 키, 고르는 기준
   aw help models    설치된 CLI 의 모델 목록, 기본 옵션의 모델이 목록에 없을 때
@@ -321,13 +321,22 @@ T
   kiro-cli 는 7분짜리 작업에서 단계마다 "1회차 완료, 2회차 실행 중입니다." 처럼 진행을 남겼습니다.
 T
       ;;
-    peek) cat <<'T'
+    peek | follow) cat <<'T'
 진행 상황
 
   aw peek [이름...] [-n 줄수]   한 번 보기. 이름을 빼면 실행 중인 워커 전부를 짧게
+  aw follow <이름> [-n 줄수]    최근 활동 6개부터 한 워커의 진행을 아래로 이어 씀 (-n 0 은 새 활동만)
   aw watch [이름...] [-i 초]    peek 을 몇 초마다 다시 그림. 끝나면 멈추고, Ctrl-C 해도 워커는 계속
   aw wait <이름> --idle N       N초 동안 아무 신호가 없으면 코드 3 으로 돌아옴 (끊지는 않음)
-  에이전트는 peek 을 씁니다. watch 는 끝날 때까지 안 돌아오니 사람에게 알려 줍니다.
+  follow 와 watch 는 끝날 때까지 돌아오지 않으니 사람에게 알려 줍니다. 에이전트는 peek 을 씁니다.
+
+follow 에 보이는 것
+  codex --app-server, agy와 devin의 ACP, kiro-cli stream-json은 말 조각을 받는 대로 이어 씁니다.
+  codex --app-server는 조각과 완성 사건을 별도 파일 live에 기록합니다. out에는 기존 사건만 남습니다.
+  claude stream-json과 codex exec --json은 말 한 덩어리가 완성될 때마다 보여 줍니다.
+  도구, 명령 시작과 끝, 바뀐 파일은 한 줄씩 보입니다. 생각은 내용 없이 시작만 알립니다.
+  일반 명령은 출력을 그대로 보여 줍니다. claude --output-format json은 끝나면 답이 나옵니다.
+  Ctrl-C로 보기를 멈춰도 워커는 계속 돕니다. 워커가 끝나면 상태와 종료 코드를 찍고 멈춥니다.
 
 peek 의 줄
   예상 소요     지시문대로 에이전트가 적은 예상 시간과 경과 (aw help brief)
@@ -370,6 +379,7 @@ T
   exit      종료 코드 (이 파일이 생기면 끝난 것)
   pid       실행 중인 명령의 pid
   pgid      프로세스 그룹 (aw stop 이 이 그룹째 종료. setsid 나 perl 로 떼어 띄웠을 때만)
+  live      codex app-server에서만 만드는 follow용 기록. out의 사건과 말 조각을 순서대로 기록
   run.sh    실제로 돌린 스크립트 (그대로 다시 실행 가능)
   inbox     (aw say) claude 의 표준 입력. 첫 줄이 프롬프트, aw say 가 한 줄씩 덧붙임 (stream-json)
   say.sh, tailpid, inbox.closed   (aw say) 일을 마치면 입력을 닫는 감시, inbox 를 따라가는 tail, 닫았다는 표시
@@ -804,11 +814,11 @@ state_of() { # <워커디렉터리>
 # JSON 문자열 값 하나 꺼내기 (jq/python 없이)
 # 바이트 단위(C 로케일)로 다룹니다. 출력 앞부분만 잘라 읽으면(head -c) 한글 한 글자가 반으로 잘릴 수 있는데,
 # UTF-8 로케일에서는 sed 의 .* 가 그 조각을 못 넘어 꺼낸 값 뒤에 깨진 바이트가 붙고, gawk 는 경고를 냅니다.
-json_unescape() {
-  LC_ALL=C awk '
+JSON_UNESCAPE='
     BEGIN { for (k = 32; k < 127; k++) asc[sprintf("%04x", k)] = sprintf("%c", k) }
-    {
-      s = $0; out = ""; i = 1; n = length(s)
+    function unjson(s,   out, i, n, c, d, h) {
+      if (!index(s, "\\")) return s
+      i = 1; n = length(s)
       while (i <= n) {
         c = substr(s, i, 1)
         if (c == "\\" && i < n) {
@@ -820,10 +830,10 @@ json_unescape() {
           else               { out = out d;               i += 2 }
         } else { out = out c; i++ }
       }
-      print out
+      return out
     }
-  '
-}
+'
+json_unescape() { LC_ALL=C awk "$JSON_UNESCAPE"'{ print unjson($0) }'; }
 json_str() { # <키>  (JSON 은 표준 입력. 여러 번 나오면 마지막 것)
   js_in=$(tr '\n' ' ')
   js_v=$(printf '%s' "$js_in" \
@@ -3545,10 +3555,8 @@ app_server_plan() { # <설정 파일> <stdin 파일> <최종 인자...>
   } > "$aps_conf" && printf '%s\n' "$aps_input" > "$aps_conf.prompt"
 }
 
-# app-server 는 한 줄에 JSON 객체 하나를 출력합니다. 최상위와 바로 아래의 필드를
-# 읽어 응답과 알림을 가르고, 사용자에게는 codex exec 와 같은 형태의 사건을 남깁니다.
-write_app_server_events() { # <파일>
-  cat > "$1" <<'APP_EVENTS'
+# app-server와 follow가 JSON 객체의 바로 아래에 있는 필드만 읽습니다.
+JSON_FIELDS='
 function trim(s) { sub(/^[ \t\r\n]+/, "", s); return s }
 function stringlen(s) { return match(s, /^"([^"\\]|\\.)*"/) ? RLENGTH : 0 }
 function valuelen(s,   i, c, depth, n) {
@@ -3581,7 +3589,19 @@ function field(s, key,   n, k) {
   return ""
 }
 function bare(s) { return s ~ /^"/ ? substr(s, 2, length(s) - 2) : s }
-function display(line) { print line; fflush() }
+'
+
+# app-server의 응답과 알림을 가르고, out에는 codex exec와 같은 형태의 사건을 남깁니다.
+write_app_server_events() { # <파일>
+  printf '%s\n' "$JSON_FIELDS" > "$1"
+  cat >> "$1" <<'APP_EVENTS'
+function follow_event(line) { print line | writer; fflush(writer) }
+function display(line) { print line; fflush(); follow_event(line) }
+function reasoning(id) {
+  if (id == "" || id in thought) return
+  thought[id] = 1
+  follow_event("{\"type\":\"item.started\",\"item\":{\"id\":" id ",\"type\":\"reasoning\"}}")
+}
 function event(kind, id, value) {
   print kind "\t" id "\t" value >> events
   fflush(events)
@@ -3630,6 +3650,11 @@ function errorlog(e,   msg, code, data) {
 }
 BEGIN {
   root = ENVIRON["APP_WORKER_DIR"]
+  # live 기록은 별도 프로세스에서 합니다. 쓰기가 실패해도 파이프를 끝까지 읽어
+  # out과 서버 응답을 처리하는 이 awk가 끊어지지 않게 합니다.
+  writer = "(cat >> \"$APP_WORKER_DIR/live\") 2>/dev/null || { " \
+           "echo \"aw: live에 기록할 수 없어 out만 남깁니다.\" >&2; " \
+           "touch \"$APP_WORKER_DIR/live.failed\" 2>/dev/null; cat >/dev/null; }"
   events = root "/app.events"; err = root "/err"
   rate_tmp = root "/app.rates.tmp"; limitfile = root "/app.limit"
 }
@@ -3664,6 +3689,12 @@ BEGIN {
       display("{\"type\":\"turn." kind "\",\"turn_id\":" tid ",\"status\":\"" status "\"}")
       event("completed", bare(tid), status)
     }
+  } else if (method == "item/agentMessage/delta") {
+    mid = field(p, "itemId"); delta = field(p, "delta")
+    if (mid != "" && delta != "" && delta != "\"\"" && !(mid in shown))
+      follow_event("{\"type\":\"item.delta\",\"item\":{\"id\":" mid ",\"type\":\"agent_message\",\"delta\":" delta "}}")
+  } else if (method == "item/reasoning/summaryTextDelta" || method == "item/reasoning/textDelta") {
+    reasoning(field(p, "itemId"))
   } else if (method == "item/started" || method == "item/completed") {
     item = field(p, "item"); type = bare(field(item, "type"))
     kind = (method == "item/started" ? "started" : "completed")
@@ -3672,6 +3703,10 @@ BEGIN {
       message(item)
     } else if (type == "commandExecution") {
       data = "\"type\":\"command_execution\",\"command\":" field(item, "command")
+    } else if (type == "reasoning" && kind == "started") {
+      reasoning(field(item, "id"))
+    } else if ((type == "mcpToolCall" || type == "dynamicToolCall") && kind == "started" && field(item, "tool") != "") {
+      follow_event("{\"type\":\"item.started\",\"item\":{\"id\":" field(item, "id") ",\"type\":\"tool_call\",\"tool\":" field(item, "tool") "}}")
     } else if (type == "fileChange" && kind == "completed") {
       data = "\"type\":\"file_change\",\"changes\":" field(item, "changes")
     }
@@ -4157,6 +4192,7 @@ cmd_run() {
       write_app_server_lock "$wd/app-lock.sh"
       write_app_server_client "$wd/app-server.sh"
       write_app_server_events "$wd/app-server.awk"
+      ( : > "$wd/live" ) 2>/dev/null || :
       if [ -n "$fb_words" ]; then
         fb_app=$(eval "set -- $fb_words"; app_server_plan "$wd/app.fallback.conf" "$stdin_file" "$@" && printf '%s' "$aps_words") || fb_app=''
       fi
@@ -4238,6 +4274,12 @@ APP_RUN
     printf '%s\n' 'aw app-server: 전달하지 못한 메시지가 남아 exec 로 다시 띄울 수 없습니다 (app.queue)' >> "$app_dir/err"
   else
 APP_FALLBACK
+      fi
+      if [ "$app_mode" -eq 1 ]; then
+        # out.model을 본 follow가 두 번째 실행의 파일을 처음부터 읽습니다. exec로 바뀌면 out을 봅니다.
+        printf '  rm -f %s/live.failed\n' "$(shquote "$wd")"
+        if [ -n "$fb_app" ]; then printf '  ( : > %s/live ) 2>/dev/null || :\n' "$(shquote "$wd")"
+        else printf '  rm -f %s/live\n' "$(shquote "$wd")"; fi
       fi
       printf '  mv %s %s; mv %s %s\n' "$(shquote "$wd/out")" "$(shquote "$wd/out.model")" "$(shquote "$wd/err")" "$(shquote "$wd/err.model")"
       printf '  mv %s %s; mv %s %s\n' "$(shquote "$wd/cmd.fallback")" "$(shquote "$wd/cmd")" "$(shquote "$wd/cmd.orig.fallback")" "$(shquote "$wd/cmd.orig")"
@@ -5659,6 +5701,18 @@ proc_leaves() { # <pid>  → "경과초<TAB>명령" 줄들
     }' | sort -n
 }
 
+ACTIVITY_FIELDS='
+    function str(s, key,   v) {          # "key":"값" 의 값
+      if (!match(s, "\"" key "\":\"([^\"\\\\]|\\\\.)*\"")) return ""
+      return unesc(substr(s, RSTART + length(key) + 4, RLENGTH - length(key) - 5))
+    }
+    function first_str(s, key,   v) {    # "key":{"아무키":"값" 의 값
+      if (!match(s, "\"" key "\":\\{\"[^\"]*\":\"([^\"\\\\]|\\\\.)*\"")) return ""
+      v = substr(s, RSTART, RLENGTH); sub(/^[^{]*\{"[^"]*":"/, "", v); sub(/"$/, "", v)
+      return unesc(v)
+    }
+'
+
 # 에이전트 출력(한 줄에 JSON 하나)을 사람이 읽을 "종류<TAB>내용" 줄로 풉니다.
 # 형식은 에이전트 이름이 아니라 내용으로 알아봅니다.
 #   claude  stream-json, 그리고 claude 의 대화 기록: "role":"assistant" 줄의 tool_use / text
@@ -5672,15 +5726,7 @@ activity_lines() {
   LC_ALL=C awk '
     function unesc(s) { gsub(/\\[ntr]/, " ", s); gsub(/\\"/, "\"", s); gsub(/\\\\/, "\\", s); return s }
     function flush() { sub(/^[ \t]+/, "", buf); sub(/[ \t]+$/, "", buf); if (buf != "") print "말\t" buf; buf = "" }
-    function str(s, key,   v) {          # "key":"값" 의 값
-      if (!match(s, "\"" key "\":\"([^\"\\\\]|\\\\.)*\"")) return ""
-      return unesc(substr(s, RSTART + length(key) + 4, RLENGTH - length(key) - 5))
-    }
-    function first_str(s, key,   v) {    # "key":{"아무키":"값" 의 값
-      if (!match(s, "\"" key "\":\\{\"[^\"]*\":\"([^\"\\\\]|\\\\.)*\"")) return ""
-      v = substr(s, RSTART, RLENGTH); sub(/^[^{]*\{"[^"]*":"/, "", v); sub(/"$/, "", v)
-      return unesc(v)
-    }
+    '"$ACTIVITY_FIELDS"'
     /"role":"assistant"/ {
       rest = $0
       while (match(rest, /"type":"(tool_use|text)"/)) {
@@ -6148,8 +6194,438 @@ peek_one() { # <워커디렉터리> <활동 줄 수> <짧게 1/0>
   return 0
 }
 
+PEEK_LINES=6
+
+# args는 qwords로 감싼 인자입니다. 홑따옴표 사이에 든 여러 줄도 인자 하나로 읽습니다.
+follow_format() {
+  { worker_args "$1"; printf '\n'; } | LC_ALL=C awk '
+    BEGIN { RS = "\047" }
+    NR % 2 == 0 { word = word $0; next }
+    $0 == "\\" { word = word "\047"; next }
+    {
+      if (word == "--") exit
+      if (prev == "--output-format") format = word
+      else if (word ~ /^--output-format=/) format = substr(word, 17)
+      else if (word == "--json") format = "exec"
+      prev = word; word = ""
+    }
+    END { print format }'
+}
+
+# 회수되지 않은 프로세스도 kill -0은 성공합니다.
+follow_alive() {
+  [ -n "$1" ] && pid_alive "$1" || return 1
+  case "$(ps -o stat= -p "$1" 2>/dev/null || :)" in
+    (*Z* | '') return 1 ;;
+  esac
+}
+
+follow_source() {
+  fl_file=./out
+  if [ "$fl_agent" = codex ] && [ -f ./live ] && [ -r ./live ] && [ ! -f ./live.failed ]; then
+    fl_file=./live
+  fi
+}
+
+follow_size() {
+  if [ -f "$1" ] && [ -r "$1" ]; then
+    if fs_bytes=$(wc -c 2>/dev/null < "$1"); then
+      printf '%s' "$fs_bytes" | tr -d ' '
+      return
+    fi
+  fi
+  printf 0
+}
+
+# 시작 시점의 크기까지만 지난 활동입니다. 그동안 더 쓴 바이트는 tail부터 읽고,
+# 이후에는 같은 파일을 열어 둔 채 읽은 자리에서 이어 갑니다.
+follow_feed() {
+  ff_open=0; ff_tick=0; ff_missing=0; ff_done=0
+  if [ "$fl_done" -eq 1 ] && [ "$fl_lines" -eq 0 ]; then return 0; fi
+  if [ "$fl_size" -gt 0 ]; then
+    case "$fl_mode" in
+      raw) if [ "$fl_lines" -gt 0 ]; then head -c "$fl_size" "$fl_file" 2>/dev/null | tail -n "$fl_lines"; fi ;;
+      stream) head -c "$fl_size" "$fl_file" 2>/dev/null || : ;;
+    esac
+  fi
+  # 이미 끝난 워커의 마지막 사건은 줄바꿈이 없어도 지난 활동입니다.
+  if [ "$fl_done" -eq 1 ]; then
+    if [ "$fl_mode" = stream ]; then printf '\034\n'; fi
+    return 0
+  fi
+  if [ "$fl_mode" = stream ]; then printf '\036\n'; fi
+  while [ "$fl_path" -ef . ]; do
+    if [ -f "$fl_dir/exit" ]; then ff_done=1
+    elif [ "$ff_tick" -eq 0 ]; then
+      # run.sh는 명령이 끝난 뒤에도 출력을 정리하고 exit을 남깁니다. pgid는 그 셸의 PID입니다.
+      ff_pid=$(cat "$fl_dir/pid" 2>/dev/null || :)
+      ff_run=$(cat "$fl_dir/pgid" 2>/dev/null || :)
+      if from_old_boot "$fl_dir"; then ff_done=1
+      elif follow_alive "$ff_pid" || follow_alive "$ff_run"; then
+        ff_missing=0
+      else
+        ff_missing=$((ff_missing + 1))
+        if [ "$ff_missing" -ge 4 ]; then ff_done=1; fi
+      fi
+    fi
+    if [ "$fl_retry" -eq 0 ] && [ -f "$fl_dir/out.model" ]; then
+      fl_retry=1; ff_open=0; fl_size=0; follow_source
+      if [ "$fl_mode" = stream ]; then printf '\035%s\n' "$fl_file"; fi
+    elif [ "$fl_file" = ./live ] && { [ -f ./live.failed ] || [ ! -f ./live ] || [ ! -r ./live ]; }; then
+      ff_open=0; fl_size=0; fl_file=./out
+      printf '\033\n'
+    fi
+    if [ "$fl_mode" != json ]; then
+      if [ "$ff_open" -eq 0 ] && [ -f "$fl_file" ] && [ -r "$fl_file" ]; then
+        exec 3< "$fl_file"
+        ff_open=1
+        tail -c "+$((fl_size + 1))" <&3
+      elif [ "$ff_open" -eq 1 ]; then
+        cat <&3
+      fi
+      if [ "$fl_mode" = stream ]; then
+        if [ "$ff_done" -eq 1 ]; then printf '\034\n'; else printf '\036\n'; fi
+      fi
+    fi
+    [ "$ff_done" -eq 0 ] || break
+    sleep 0.2 2>/dev/null || sleep 1
+    ff_tick=$(( (ff_tick + 1) % 5 ))
+  done
+  return 0
+}
+
+follow_lines() {
+  # mawk는 파이프 입력을 기본으로 묶어서 읽습니다.
+  set --
+  if awk -W version </dev/null 2>&1 | grep -q '^mawk '; then set -- -W interactive; fi
+  LC_ALL=C exec awk "$@" -v keep="$fl_lines" -v width="$fl_width" -v acp="$fl_acp" \
+    -v source="$fl_file" -v prior="$fl_outsize" -v plain="$fl_plain" "$JSON_UNESCAPE$JSON_FIELDS"'
+    function value(obj, key,   s) {
+      s = field(obj, key)
+      return s ~ /^"/ ? unjson(bare(s)) : ""
+    }
+    function first_value(obj,   s) {
+      s = trim(substr(obj, 2))
+      s = trim(substr(trim(substr(s, stringlen(s) + 1)), 2))
+      return unjson(bare(substr(s, 1, stringlen(s))))
+    }
+    # 지난 활동은 조각마다 별도 칸에 둡니다. 긴 답 전체를 매번 다시 복사하지 않습니다.
+    function emit(s, start,   old, j) {
+      if (live) { printf "%s", s; fflush(); return }
+      if (!keep) return
+      if (start) {
+        first[++count] = pieces + 1
+        old = count - keep
+        if (old > 0) {
+          for (j = first[old]; j < first[old + 1]; j++) delete recent[j]
+          delete first[old]
+        }
+      }
+      recent[++pieces] = s
+    }
+    function begin_live(   i) {
+      if (keep && count) {
+        for (i = first[count > keep ? count - keep + 1 : 1]; i <= pieces; i++) {
+          printf "%s", recent[i]; delete recent[i]
+        }
+      }
+      fflush(); live = 1
+      if (!keep) writing = raw_open = 0
+    }
+    # 완성된 말의 앞부분이 이미 보낸 조각과 일치하면 나머지만 냅니다.
+    # 완성본이 달라졌으면 다음 줄에 온전한 말을 보여 줍니다.
+    function message(id, text, done,   j, pos, part, same) {
+      if (writing && current != id) finish()
+      current = id
+      if (!done) {
+        speak(text)
+        sent[id, ++parts[id]] = text
+        return
+      }
+      pos = same = 1
+      for (j = 1; j <= parts[id]; j++) {
+        part = sent[id, j]; delete sent[id, j]
+        if (substr(text, pos, length(part)) != part) same = 0
+        pos += length(part)
+      }
+      delete parts[id]
+      if (!same) { finish(); pos = 1 }
+      speak(substr(text, pos)); finish()
+    }
+    function finish() {
+      if (writing && !newline) emit("\n", 0)
+      writing = 0
+    }
+    function speak(s) {
+      if (!length(s)) return
+      thinking = 0
+      emit(s, !writing); writing = 1; newline = (s ~ /\n$/)
+    }
+    function line(s,   i, c, w) {
+      finish(); thinking = 0
+      gsub(/[[:cntrl:]]/, " ", s); sub(/ +$/, "", s)
+      # C 로케일에서 UTF-8 글자 경계를 지키며 넓은 글자는 두 칸으로 잡습니다.
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c >= "\200" && c < "\300") continue
+        w += (c >= "\340" ? 2 : 1)
+        if (w >= width) { s = substr(s, 1, i - 1) "…"; break }
+      }
+      emit(s "\n", 1)
+    }
+    function think() { if (!thinking) line("생각 중"); thinking = 1 }
+    function raw(s, more) {
+      if (!plain) return
+      finish(); emit(s (more ? "" : "\n"), !raw_open); raw_open = more
+    }
+    # finalText에는 앞선 진행 발언까지 들어갈 수 있고, result는 마지막 말만 담기도 합니다.
+    function chunk(s) {
+      if (!length(s)) return
+      if (!writing) last_start = chunks + 1
+      reply[++chunks] = s
+      speak(s)
+    }
+    function after_prefix(text, start,   j, pos) {
+      pos = 1
+      for (j = start; j <= chunks; j++) {
+        if (substr(text, pos, length(reply[j])) != reply[j]) return 0
+        pos += length(reply[j])
+      }
+      return pos
+    }
+    function answer(text,   pos, j) {
+      pos = after_prefix(text, 1)
+      if (!pos && last_start > 1) pos = after_prefix(text, last_start)
+      if (!pos) { finish(); pos = 1 }
+      speak(substr(text, pos)); finish()
+      for (j in reply) delete reply[j]
+      chunks = last_start = thinking = 0
+    }
+    function assistant(msg,   rest, n, blk, kind, id) {
+      rest = trim(substr(field(msg, "content"), 2))
+      while (substr(rest, 1, 1) == "{" && (n = valuelen(rest)) > 0) {
+        blk = substr(rest, 1, n); kind = value(blk, "type")
+        if (kind == "tool_use") {
+          id = value(blk, "id")
+          if (id == "" || !(id in seen)) {
+            seen[id] = 1
+            line("도구 " value(blk, "name") " " first_value(field(blk, "input")))
+          }
+        } else if (kind == "thinking") think()
+        else if (kind == "text") { finish(); chunk(value(blk, "text")) }
+        rest = trim(substr(rest, n + 1))
+        if (substr(rest, 1, 1) != ",") break
+        rest = trim(substr(rest, 2))
+      }
+    }
+    function codex(kind, item,   id, what, cmd, paths, n) {
+      id = value(item, "id"); what = value(item, "type")
+      # live와 out에 공통으로 있는 사건은 한 번만 표시합니다.
+      if (source == "./live" && id != "") {
+        if ((kind, id) in shown || (kind == "item.delta" && ("item.completed", id) in shown)) return
+        if (kind != "item.delta") shown[kind, id] = 1
+      }
+      if (what == "reasoning") think()
+      else if (what == "agent_message") {
+        if (kind == "item.delta") message(id, value(item, "delta"), 0)
+        else if (kind == "item.completed") message(id, value(item, "text"), 1)
+      } else if (what == "command_execution") {
+        cmd = value(item, "command"); sub(/^[^ ]*sh -l?c /, "", cmd); gsub(/^\047|\047$/, "", cmd)
+        if (kind == "item.started") line("$ " cmd)
+        else if (kind == "item.completed") line("명령 끝 " cmd)
+      } else if (kind == "item.completed" && what == "file_change") {
+        paths = trim(substr(field(item, "changes"), 2))
+        while (substr(paths, 1, 1) == "{" && (n = valuelen(paths)) > 0) {
+          line("파일 " value(substr(paths, 1, n), "path"))
+          paths = trim(substr(paths, n + 1))
+          if (substr(paths, 1, 1) != ",") break
+          paths = trim(substr(paths, 2))
+        }
+      } else if (kind == "item.started" && what ~ /^(mcp_)?tool_call$/) line("도구 " value(item, "tool"))
+    }
+    function record(s,   kind, id, obj, key, what, params, msg) {
+      if (raw_open || s !~ /^[ \t]*[{[]/) { raw(s, 0); return }
+      plain = 0
+      # 직접 만든 live 조각은 형식이 일정합니다. 긴 답의 조각마다 객체를 여러 번 훑지 않습니다.
+      if (source == "./live" && s ~ /^\{"type":"item\.delta","item":\{"id":"[^"\\]+","type":"agent_message","delta":"([^"\\]|\\.)*"\}\}$/) {
+        match(s, /"id":"[^"]+"/)
+        id = substr(s, RSTART + 6, RLENGTH - 7)
+        if (!(("item.completed", id) in shown)) {
+          key = index(s, "\"delta\":\"") + 9
+          message(id, unjson(substr(s, key, length(s) - key - 2)), 0)
+        }
+        return
+      }
+      s = trim(s)
+      if (substr(s, 1, 1) != "{" || s !~ /}[ \t\r]*$/) return
+      kind = value(s, "type")
+      if (kind ~ /^item\./) { codex(kind, field(s, "item")); return }
+      id = value(s, "id")
+      # ACP의 session/load와 session/resume은 aw-new 응답 전까지 옛 대화를 보낼 수 있습니다.
+      if (acp && !ready) {
+        if (id == "aw-new" && !field(s, "method")) ready = 1
+        return
+      }
+      if (kind == "stream_event") return
+      if (value(s, "subtype") == "thinking_tokens") { think(); return }
+      if (kind == "assistant") { assistant(field(s, "message")); return }
+      if (value(s, "role") == "assistant") { assistant(s); return }
+      if (kind == "result") { answer(value(s, "result")); return }
+      if (kind == "runFinished") {
+        obj = field(s, "data")
+        answer(value(obj == "" ? s : obj, "finalText")); return
+      }
+      if (value(s, "event") == "step_update") {
+        obj = field(s, "step_update")
+        what = value(obj, "step_type")
+        if (what == "tool" && value(obj, "state") == "ACTIVE") {
+          params = field(field(obj, "tool_info"), "parameters")
+          if (params == "") params = field(obj, "parameters")
+          line("도구 " value(obj, "tool_name") " " first_value(params))
+        } else if (what == "agent_response") {
+          key = field(obj, "step_index")
+          if (key != step) finish()
+          step = key; chunk(value(obj, "text_delta"))
+        }
+        return
+      }
+      if (field(s, "response") ~ /^"/) { answer(value(s, "response")); return }
+      obj = field(field(s, "params"), "update")
+      if (obj == "") obj = field(field(s, "data"), "update")
+      if (obj == "") obj = s
+      what = value(obj, "sessionUpdate")
+      if (what == "agent_thought_chunk") { think(); return }
+      if (what == "agent_message_chunk") {
+        msg = value(field(obj, "content"), "text")
+        if (acp) speak(msg); else chunk(msg)
+        return
+      }
+      if (what == "tool_call") { line("도구 " value(obj, "title") " " first_value(field(obj, "rawInput"))); return }
+      if (kind ~ /^turn\./ || id ~ /^aw-p[0-9]+$/ || s ~ /"kind"[ \t]*:[ \t]*"turn_end"/) { finish(); thinking = 0 }
+      # 낯선 에이전트 사건에는 생각 내용이 들어 있을 수 있으므로 원문을 내지 않습니다.
+    }
+    # 시작과 종료 때만 out의 완성 사건으로 빠진 부분을 보완합니다.
+    function supplement(limit,   s, bytes) {
+      if (source != "./live" || limit == 0) return
+      while ((getline s < "./out") > 0) {
+        bytes += length(s) + 1
+        if (limit > 0 && bytes - 1 > limit) break
+        if (s ~ /"item\.(started|completed)"/) record(s)
+        if (limit > 0 && bytes >= limit) break
+      }
+      close("./out")
+    }
+    function reset(   j) {
+      finish()
+      for (j in sent) delete sent[j]
+      for (j in parts) delete parts[j]
+      for (j in seen) delete seen[j]
+      for (j in shown) delete shown[j]
+      for (j in reply) delete reply[j]
+      ready = thinking = chunks = last_start = raw_open = 0
+      pending = step = current = ""
+    }
+    # 033은 out으로 전환, 035는 모델 재시도, 036은 묶음 끝, 034는 워커 종료입니다.
+    /^\033$/ { pending = ""; next }
+    /^\035/ { reset(); source = substr($0, 2); next }
+    /[\034\036]$/ {
+      last = sub(/\034$/, "")
+      if (!last) sub(/\036$/, "")
+      if (pending != "" || (!raw_open && length($0) && $0 ~ /^[ \t]*([{[]|$)/)) {
+        pending = pending $0
+        if (last || (pending ~ /[}\]][ \t\r]*$/ && valuelen(trim(pending)))) {
+          record(pending); pending = ""
+        }
+      } else if (length($0)) raw($0, 1)
+      if (!live || last) supplement(last ? -1 : prior)
+      if (!live) begin_live()
+      next
+    }
+    { if (length($0) || length(pending)) record(pending $0); pending = "" }
+    END {
+      if (pending != "") record(pending)
+      finish()
+      if (raw_open) printf "\n"
+    }
+  '
+}
+
+cmd_follow() {
+  fl_name=''; fl_lines=$PEEK_LINES
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n) fl_lines="${2:?-n 에 줄 수가 필요합니다}"; shift 2 ;;
+      -h | --help) help_topic follow; return 0 ;;
+      -*) die "알 수 없는 옵션: $1   (aw follow --help)" ;;
+      *) [ -z "$fl_name" ] || die "워커 이름은 하나만 주세요."
+         fl_name=$1; shift ;;
+    esac
+  done
+  case "$fl_lines" in *[!0-9]* | '') die "-n 에 0 이상의 정수가 필요합니다." ;; esac
+  [ -n "$fl_name" ] || die "워커 이름이 필요합니다."
+  need_worker "$fl_name"
+  # 현재 폴더를 잡아 두면 기록을 지우고 같은 이름으로 다시 만들어도 구분할 수 있습니다.
+  CDPATH='' cd -P "$(wdir "$fl_name")" || return 4
+  fl_path=$PWD; fl_dir=.
+  trap 'exit 0' INT TERM HUP
+  fl_retry=0; fl_done=0
+  [ ! -f ./out.model ] || fl_retry=1
+  [ ! -f ./exit ] || fl_done=1
+  fl_agent=$(agent_of .)
+  fl_acp=$(meta_get . acp)
+  follow_source
+  fl_outsize=$(follow_size ./out)
+  fl_size=$fl_outsize
+  if [ "$fl_file" = ./live ]; then fl_size=$(follow_size ./live); fi
+  fl_mode=raw; fl_plain=0
+  case "$fl_agent" in
+    claude | agy | kiro-cli | codex | devin)
+      fl_mode=stream
+      if [ "$fl_acp" != 1 ] && [ "$fl_file" != ./live ]; then
+        case "$(follow_format .)" in
+          json) fl_mode=json ;;
+          stream-json | exec) ;;
+          *) fl_plain=1 ;;
+        esac
+      fi ;;
+  esac
+  case "$fl_mode" in
+    stream)
+      fl_width=80
+      if [ -t 1 ]; then fl_width=$(tput cols 2>/dev/null || printf 80); fi
+      # 부모 셸이 직접 파일을 읽고, 신호를 받으면 자신이 띄운 awk만 거둡니다.
+      fl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/aw-follow.XXXXXX")
+      fl_reader=''
+      trap 'if [ -n "$fl_reader" ]; then kill "$fl_reader" 2>/dev/null || :; wait "$fl_reader" 2>/dev/null || :; fi
+            rm -f "$fl_tmp/stream"; rmdir "$fl_tmp"' 0
+      mkfifo "$fl_tmp/stream"
+      follow_lines < "$fl_tmp/stream" &
+      fl_reader=$!
+      follow_feed > "$fl_tmp/stream"
+      wait "$fl_reader"
+      fl_reader='' ;;
+    json)
+      say "json 형식은 실시간 출력이 없습니다. 끝나면 답을 보여 줍니다."
+      follow_feed
+      if [ -f "$fl_file" ] && { [ "$fl_lines" -gt 0 ] || [ "$(follow_size "$fl_file")" -gt "$fl_size" ]; }; then
+        case "$fl_agent" in claude) fl_field=result ;; agy) fl_field=response ;; *) fl_field=finalText ;; esac
+        json_str "$fl_field" < "$fl_file"
+      fi ;;
+    raw)
+      follow_feed
+      if [ -s "$fl_file" ] && { [ "$fl_lines" -gt 0 ] || [ "$(follow_size "$fl_file")" -gt "$fl_size" ]; } &&
+         [ -n "$(tail -c 1 "$fl_file")" ]; then printf '\n'; fi ;;
+  esac
+  fl_state=$(state_of .)
+  fl_code=$(cat ./exit 2>/dev/null || printf '없음')
+  if [ ! "$fl_path" -ef . ]; then warn "$fl_name 워커 기록이 지워졌습니다."; return 4; fi
+  if [ "$fl_state" = running ] && [ "$ff_missing" -ge 4 ]; then fl_state=lost; fi
+  say "$fl_name: $fl_state (종료 코드 $fl_code)"
+  [ "$fl_code" = 0 ]
+}
+
 cmd_peek() {
-  pk_lines=6; pk_names=''
+  pk_lines=$PEEK_LINES; pk_names=''
   while [ $# -gt 0 ]; do
     case "$1" in
       -n) pk_lines="${2:?-n 에 줄 수가 필요합니다}"; shift 2 ;;
@@ -8353,8 +8829,9 @@ aw rm review
   **조용하다고 멈추지 않습니다.** devin·agy 는 생각하는 동안 아무것도 내지 않아서, 실측으로 devin 은
   6분, agy 는 3분 조용하다가 정답을 냈습니다. 멈출지는 사용자가 정합니다.
 - **진행 상황**은 `aw peek <이름>` 입니다. 지금 도는 명령, 최근 활동(도구 호출과 말), 마지막 활동
-  시각, worktree 에서 바뀐 파일 수가 나옵니다. `aw watch` 는 사람이 보는 화면용이라 끝날 때까지
-  돌아오지 않으니 직접 쓰지 않고, 사용자에게 알려 줍니다.
+  시각, worktree 에서 바뀐 파일 수가 나옵니다. 에이전트는 `aw peek` 을 씁니다.
+  `aw follow <이름>` 은 말과 도구 호출을 이어 보여 주고, `aw watch` 는 진행 화면을 갱신합니다.
+  둘 다 워커가 끝날 때까지 돌아오지 않으니 사람이 직접 볼 수 있도록 사용자에게 알려 줍니다.
 - 실패하면 `aw errs <이름>` 과 `aw logs <이름>` 을 먼저 봅니다. 전체 목록은 `aw list`.
 - **워커는 이 대화를 모릅니다.** 프롬프트에 목표, 관련 파일 경로, 제약, 원하는 출력 형식을
   전부 적습니다. 읽기만 할 작업이면 "파일을 고치지 마" 라고 분명히 씁니다.
@@ -8409,7 +8886,7 @@ aw rm review
    aw run -n big -w aw/big-refactor -f task.md -- claude -p --output-format stream-json --verbose
    ```
 
-5. **띄운 직후 사용자에게** 워커 이름, 작업 위치 (worktree), 확인 명령 (`aw watch <이름>` 으로 지켜보기,
+5. **띄운 직후 사용자에게** 워커 이름, 작업 위치 (worktree), 확인 명령 (`aw follow <이름>` 으로 따라 읽기,
    `aw result <이름>` 으로 결과) 을 알립니다. 이 대화가 먼저 끝나도 사용자가 직접 확인할 수 있게 하기 위해서입니다.
 6. **멈춘 것 같으면** `aw peek <이름>` 으로 지금 도는 명령, 생각 중인지 (claude·codex·kiro-cli), 마지막 활동과 그 출처,
    조용한 시간을 보고, 그다음 `aw errs <이름>` 을 봅니다. 승인 대기로 멈춘 경우가 흔합니다 (`aw defaults` 확인).
@@ -8584,6 +9061,7 @@ case "$sub" in
   wait)    cmd_wait "$@" ;;
   resume)  cmd_resume "$@" ;;
   peek)    cmd_peek "$@" ;;
+  follow)  cmd_follow "$@" ;;
   watch)   cmd_watch "$@" ;;
   stop)    cmd_stop "$@" ;;
   say)     cmd_say "$@" ;;

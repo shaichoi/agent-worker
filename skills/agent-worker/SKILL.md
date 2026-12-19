@@ -5,7 +5,7 @@ license: MIT
 compatibility: PATH 에 aw 가 있어야 합니다 (POSIX 셸). 띄울 에이전트 CLI 는 각각 설치·로그인돼 있어야 합니다.
 metadata:
   author: shaichoi
-  version: "0.31.1"
+  version: "0.32.0"
   homepage: https://github.com/shaichoi/agent-worker
 ---
 
@@ -63,8 +63,9 @@ aw rm review
   **조용하다고 멈추지 않습니다.** devin·agy 는 생각하는 동안 아무것도 내지 않아서, 실측으로 devin 은
   6분, agy 는 3분 조용하다가 정답을 냈습니다. 멈출지는 사용자가 정합니다.
 - **진행 상황**은 `aw peek <이름>` 입니다. 지금 도는 명령, 최근 활동(도구 호출과 말), 마지막 활동
-  시각, worktree 에서 바뀐 파일 수가 나옵니다. `aw watch` 는 사람이 보는 화면용이라 끝날 때까지
-  돌아오지 않으니 직접 쓰지 않고, 사용자에게 알려 줍니다.
+  시각, worktree 에서 바뀐 파일 수가 나옵니다. 에이전트는 `aw peek` 을 씁니다.
+  `aw follow <이름>` 은 말과 도구 호출을 이어 보여 주고, `aw watch` 는 진행 화면을 갱신합니다.
+  둘 다 워커가 끝날 때까지 돌아오지 않으니 사람이 직접 볼 수 있도록 사용자에게 알려 줍니다.
 - 실패하면 `aw errs <이름>` 과 `aw logs <이름>` 을 먼저 봅니다. 전체 목록은 `aw list`.
 - **워커는 이 대화를 모릅니다.** 프롬프트에 목표, 관련 파일 경로, 제약, 원하는 출력 형식을
   전부 적습니다. 읽기만 할 작업이면 "파일을 고치지 마" 라고 분명히 씁니다.
@@ -119,7 +120,7 @@ aw rm review
    aw run -n big -w aw/big-refactor -f task.md -- claude -p --output-format stream-json --verbose
    ```
 
-5. **띄운 직후 사용자에게** 워커 이름, 작업 위치 (worktree), 확인 명령 (`aw watch <이름>` 으로 지켜보기,
+5. **띄운 직후 사용자에게** 워커 이름, 작업 위치 (worktree), 확인 명령 (`aw follow <이름>` 으로 따라 읽기,
    `aw result <이름>` 으로 결과) 을 알립니다. 이 대화가 먼저 끝나도 사용자가 직접 확인할 수 있게 하기 위해서입니다.
 6. **멈춘 것 같으면** `aw peek <이름>` 으로 지금 도는 명령, 생각 중인지 (claude·codex·kiro-cli), 마지막 활동과 그 출처,
    조용한 시간을 보고, 그다음 `aw errs <이름>` 을 봅니다. 승인 대기로 멈춘 경우가 흔합니다 (`aw defaults` 확인).

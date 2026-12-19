@@ -25,7 +25,7 @@ $ aw wait refactor && aw result refactor --field result
 
 ```sh
 aw run -n job -- claude -p --output-format stream-json --verbose "이 저장소에 테스트를 추가해줘"
-aw logs job -f                      # 진행 보기 (Ctrl-C 로 빠져나와도 워커는 계속)
+aw follow job                       # 진행 보기 (Ctrl-C 로 빠져나와도 워커는 계속)
 aw wait job && aw result job --field result
 aw rm job
 ```
@@ -98,6 +98,7 @@ cd agent-worker
 | `aw logs <이름> [-f] [-n N]` | 표준 출력 (`-f` 는 따라가기) |
 | `aw errs <이름>` | 표준 오류 |
 | `aw peek [이름...]` | [진행 상황](#진행-상황-보기): 지금 도는 명령, 최근 활동, worktree 변경 |
+| `aw follow <이름> [-n 줄수]` | 한 워커의 최근 활동과 새로 쓰는 말을 끝까지 이어 보기 |
 | `aw watch [이름...] [-i 초]` | `peek` 을 몇 초마다 다시 그림 (Ctrl-C 해도 워커는 계속) |
 | `aw result <이름> [--field K]` | 출력 전문, 또는 JSON 필드 하나 |
 | `aw resume <이름> [--fork] -- '프롬프트'` | 그 워커의 [대화를 이어서](#대화-이어하기) 새 워커로 (같은 모델·수준). `--fork` 는 새 세션으로 갈라짐 |
@@ -120,7 +121,7 @@ cd agent-worker
 | `aw uninstall [--yes] [--dry-run]` | 워커 기록·설정·스킬·실행 파일을 모두 [제거](#제거) (터미널이면 한 번 물음) |
 | `aw version [--check [on\|off]]` | 버전, [새 판 확인](#새-버전-확인과-올리기-aw-update) (하루 한 번 뒤에서, 끄기 `--check off`) |
 | `aw update [-y] [--force]` | 새 판이면 한 번 묻고 공식 install.sh 로 올림 (`-y` 는 묻지 않음, 스킬도 새 판으로) |
-| `aw help [주제]` | 도움말. 주제: `agents` `defaults` `files` `limits` `peek` `brief` `pick` `models` `gateway` `resume` |
+| `aw help [주제]` | 도움말. 주제: `agents` `defaults` `files` `limits` `peek` `follow` `brief` `pick` `models` `gateway` `resume` |
 
 `aw ls` 는 `aw list` 의 별칭입니다. `aw logs` 의 `-n` 기본값은 40줄입니다.
 
@@ -162,7 +163,7 @@ if aw wait build test; then echo "둘 다 성공"; else echo "실패한 워커 �
 
 ```sh
 aw run -n bigjob -f task.md -- claude -p --output-format stream-json --verbose
-aw watch bigjob          # 지금 무엇을 하는지 (날것의 출력은 aw logs bigjob -f)
+aw follow bigjob         # 말과 도구 호출을 이어 읽기 (출력 원문은 aw logs bigjob -f)
 ```
 
 여러 개를 병렬로 돌리고 전부 기다리기:
@@ -274,6 +275,25 @@ BBB`). `--interrupt` 는 바로
 
 ## 진행 상황 보기
 
+한 워커가 하는 일을 따라 읽으려면 `aw follow <이름>` 을 씁니다. 화면을 지우지 않고 아래로 이어 써서
+위로 스크롤해 앞의 말도 볼 수 있습니다. 처음에는 `aw peek` 처럼 최근 활동 6개를 보여 줍니다.
+말 한 덩어리는 여러 줄이어도 활동 하나로 셉니다.
+
+```sh
+aw follow review         # 최근 활동부터 이어 보기
+aw follow review -n 0    # 지금부터 들어오는 것만 보기
+```
+
+- Codex의 `--app-server`, agy와 devin의 ACP, kiro-cli의 `stream-json` 은 말 조각을 받는 대로 이어 씁니다.
+  Claude의 `stream-json` 과 Codex의 기본 `exec --json` 은 말 한 덩어리가 완성될 때마다 보여 줍니다.
+- 생각은 시작할 때만 `생각 중` 으로 알립니다. 도구 호출은 `도구`, 명령은 `$` 와 `명령 끝`,
+  바뀐 파일은 `파일` 로 표시합니다. 긴 인자는 한 줄에 맞춰 줄입니다.
+- 일반 명령은 표준 출력을 그대로 보여 줍니다. Claude의 `--output-format json` 처럼 진행을
+  보내지 않는 형식은 한 줄로 알리고 끝나면 답을 보여 줍니다.
+- 워커가 끝나면 상태와 종료 코드를 찍고 멈춥니다. 이미 끝난 워커도 볼 수 있습니다.
+  `aw follow` 의 종료 코드는 `aw wait` 과 같이 성공이면 0, 실패하면 1입니다.
+  Ctrl-C로 보기를 멈춰도 워커는 계속 돕니다.
+
 `aw peek <이름>` 은 지금 무엇을 하는지 한 번 보여 주고, `aw watch <이름>` 은 그걸 몇 초마다 다시 그립니다
 (Ctrl-C 로 멈춰도 워커는 계속 돕니다. 워커가 끝나면 스스로 멈춥니다). 이름을 빼면 실행 중인 워커 전부를 짧게 보여 줍니다.
 
@@ -309,8 +329,8 @@ review  running  3m12s  claude
 devin 은 텍스트를 줄바꿈 없이 한 줄로 길게 쌓습니다(실측). 그래서 텍스트 출력은 긴 줄의 **끝**(가장 최근)을 보여 줍니다.
 도중에 아무것도 안 내놓는 동안에는 지금 도는 명령만 보입니다.
 
-`aw peek` 은 한 번 보고 돌아오므로 에이전트도 씁니다(스킬에 적혀 있음). `aw watch` 는 끝날 때까지
-돌아오지 않아 사람이 보는 용입니다.
+에이전트는 한 번 보고 돌아오는 `aw peek` 을 씁니다. `aw follow` 와 `aw watch` 는 워커가 끝날 때까지
+돌아오지 않으므로 사람이 직접 볼 때 씁니다.
 
 ### 조용할 때: 생각 중인가, 멈췄나
 
@@ -510,7 +530,8 @@ aw run -n c1 -- claude -p --output-format stream-json --verbose "테스트를 �
 aw wait c1 && aw result c1 --field result      # 성공 여부: --field is_error (true/false)
 ```
 
-`stream-json` 은 `-p` 와 같이 쓸 때 `--verbose` 가 필요합니다. 도중 사건이 쌓여 `aw peek`, `aw logs -f` 로
+`stream-json` 은 `-p` 와 같이 쓸 때 `--verbose` 가 필요합니다. `aw follow` 는 도구 호출 사이의
+말이 완성될 때마다 보여 줍니다. 도중 사건이 쌓여 `aw peek`, `aw logs -f` 로
 진행이 보이고, 끝난 뒤 `--field` 는 `json` 과 똑같이 됩니다. `--output-format json` 도 됩니다. 끝날 때까지
 출력이 비지만 `aw peek` 은 claude 의 대화 기록에서 진행을 읽습니다.
 
@@ -659,6 +680,13 @@ aw resume x4 -- '같은 대화에서 이어서 해 줘'
 
 기본은 `exec` 입니다. 늘 켜려면 `AW_APP_SERVER=1`, 한 번만 끄려면 `--no-app-server`를 줍니다. app-server 워커를
 `aw resume`으로 이을 때도 app-server를 씁니다. `aw resume <이름> --no-app-server -- '작업'`으로 `exec`를 선택할 수 있습니다.
+
+app-server는 워커 폴더의 `live` 파일에 `out` 의 사건과 답 조각을 들어온 순서대로 함께 기록합니다.
+답 조각은 `type` 이 `item.delta` 인 사건입니다. `item.id` 는 완성된 말과 같고 `item.delta` 필드에
+새 글이 담깁니다. `aw follow` 만 이 파일을 읽습니다. `aw logs` 와 `aw result` 가 읽는 `out` 에는
+기존과 같이 완성된 말이 남습니다. 명령은 시작과 끝만 남기고 명령 출력 조각은 저장하지 않습니다.
+`live` 에 쓰지 못하면 `err` 에 경고를 한 줄 남기고 워커는 계속 실행합니다.
+`aw follow` 는 `live` 에서 빠진 답을 `out` 의 완성된 말로 보완합니다.
 
 aw의 `--profile`, `CODEX_HOME`, Codex의 모델과 추론 수준, 샌드박스 기본 옵션이 적용됩니다.
 Codex 자체의 `--profile`, `--approve-for-me`, `--output-last-message`처럼 옮길 수 없는 인자가 있으면 원래 `exec` 명령으로
@@ -1480,6 +1508,7 @@ mytool 128000
 | `handoff.gone.<이름>.md`, `handoff.N.md` | (`aw handoff`) 지워진 넘겨받은 워커의 흔적, 다시 넘기기 전의 인계 메모 |
 | `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
 | `app.session`, `app.queue`, `app.delivered` | (Codex app-server) 스레드 ID, `aw say`로 받은 메시지, 서버가 수신을 확인한 수. `inbox`는 서버에 보낸 요청이고, `out`에는 `exec --json` 형식으로 옮긴 턴, 명령, 답이 남습니다. |
+| `live` | Codex app-server에서 `aw follow` 가 읽는 파일. `out` 의 사건과 답 조각, 생각 시작과 도구 호출을 순서대로 기록합니다. |
 | `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
 상태는 `running`(pid 살아 있음), `done`(코드 0), `failed`(0 아님. kiro-cli 의 거절·권한 거부·오류는 코드 0 이어도
@@ -1514,7 +1543,7 @@ aw status job --json                        # 워커 하나 (객체). 그런 워
 - 워커 수백 개도 1초 안팎입니다(실측 321개: 20초 → 0.2초). awk 한 번이 워커들의 기록 파일을 읽고, 끝나지 않은 워커만
   프로세스를 확인합니다. 끝난 워커에서 한 번만 하면 되는 일(세션 ID 찾기, 한도 확인)은 결과를 `meta` 에 적어 둡니다.
 - 예전 필드(`name` `state` `exit` `started` `finished` `dir` `session` `cmd`)는 모양을 그대로 두었습니다.
-- 종료 코드: 그런 워커가 없으면 **4**(`status` `result` `logs` `peek` `wait` `stop` `rm` `say` `resume` 모두), 그 밖의 오류는 1.
+- 종료 코드: 그런 워커가 없으면 **4**(`status` `result` `logs` `peek` `follow` `wait` `stop` `rm` `say` `resume` 모두), 그 밖의 오류는 1.
 - `aw profile -q --json` 도 같은 방식으로 빨라졌습니다(321개에서 2.3초 → 0.35초). `-q` 는 claude 의 `auth status`·agy 의
   `/usage` 를 묻지 않고 저장된 것만 봅니다.
 

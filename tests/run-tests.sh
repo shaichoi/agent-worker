@@ -576,7 +576,7 @@ has_all "개요에 주요 명령과 wait 종료 코드" "$h" "aw run" "aw wait" 
 lines=$(printf '%s\n' "$h" | wc -l)
 if [ "$lines" -lt 60 ]; then ok "개요가 짧음 (${lines}줄)"; else ng "개요가 너무 김 (${lines}줄)"; fi
 bad=''
-for tk in "agents:aw run" "defaults:aw defaults" "files:$AW_HOME" "limits:aw run" "peek:aw peek" "brief:aw brief" \
+for tk in "agents:aw run" "defaults:aw defaults" "files:$AW_HOME" "limits:aw run" "peek:aw peek" "follow:aw follow" "brief:aw brief" \
           "pick:aw pick" "models:aw models" "gateway:aw gateway" "resume:aw resume" "profile:aw profile"; do
   t=${tk%%:*}; out=$("$AW" help "$t" 2>&1) || bad="$bad $t(코드)"
   case "$out" in *"${tk#*:}"*) ;; *) bad="$bad $t(${tk#*:} 없음)" ;; esac
@@ -584,7 +584,7 @@ for tk in "agents:aw run" "defaults:aw defaults" "files:$AW_HOME" "limits:aw run
 done
 check "aw help <주제> 가 모두 뜨고, 그 주제의 명령을 다루고, 개요가 가리킴" "" "$bad"
 bad=''
-for sub in brief peek watch wait skill setup resume run pick; do "$AW" $sub --help >/dev/null 2>&1 || bad="$bad $sub"; done
+for sub in brief peek follow watch wait skill setup resume run pick; do "$AW" $sub --help >/dev/null 2>&1 || bad="$bad $sub"; done
 check "aw <명령> --help 가 모두 뜸" "" "$bad"
 if "$AW" help nosuchtopic >/dev/null 2>&1; then ng "없는 주제를 받아들임"; else ok "없는 주제는 0이 아닌 코드"; fi
 has_all "brief 주제: 끄는 법과 켜는 법" "$("$AW" help brief)" --no-brief AW_NO_BRIEF "brief --init"
@@ -1114,7 +1114,7 @@ kc='{"type":"sessionUpdate","data":{"update":{"sessionUpdate":"agent_message_chu
 # 답을 마지막 말로 고르는 건 kiro-cli 워커일 때만이라, 출력을 그대로 내는 가짜 kiro-cli 로 띄웁니다.
 mkdir -p "$TMPROOT/kbin"; printf '%s\n' "$kc" > "$TMPROOT/kc.jsonl"
 printf '#!/bin/sh\ncat "%s"\n' "$TMPROOT/kc.jsonl" > "$TMPROOT/kbin/kiro-cli"; chmod +x "$TMPROOT/kbin/kiro-cli"
-PATH="$TMPROOT/kbin:$PATH" "$AW" run -n pk-kchunk --no-defaults -- kiro-cli chat 질문 >/dev/null 2>&1
+PATH="$TMPROOT/kbin:$PATH" "$AW" run -n pk-kchunk --no-defaults -- kiro-cli chat --output-format stream-json 질문 >/dev/null 2>&1
 ac='{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"먼저 "}}
 {"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"보겠습니다\n"}}
 {"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"ls"}}}}
@@ -1160,6 +1160,15 @@ until_has 25 "run_command go test ./..." "$AW" peek pk-agy
 has "agy: 도구 단계" "$uh" "run_command go test ./..."
 
 fin pk-kchunk pk-achunk
+check "follow는 kiro-cli 말 조각을 이어 쓰고 생각 내용과 finalText 중복을 숨김" \
+  "$(printf '예상 소요: 약 7분\n도구 Wait (1/2) sleep 75\n1회차 완료, 2회차 실행 중입니다.\n생각 중\n끝\npk-kchunk: done (종료 코드 0)')" \
+  "$("$AW" follow pk-kchunk)"
+printf '#!/bin/sh\ncat "%s"\n' "$TMPROOT/ac.jsonl" > "$TMPROOT/kbin/agy"; chmod +x "$TMPROOT/kbin/agy"
+printf '%s\n' "$ac" > "$TMPROOT/ac.jsonl"
+PATH="$TMPROOT/kbin:$PATH" "$AW" run -n fl-agy --no-acp -- agy --output-format stream-json -p=질문 >/dev/null 2>&1
+fin fl-agy
+has_all "follow는 agy의 단계별 조각과 도구를 구분" "$("$AW" follow fl-agy)" \
+  "$(printf '먼저 보겠습니다\n도구 run_command ls\n다 \n새 단계')" '!"step_update"'
 check "kiro-cli: 조각을 이어 붙이고 도구 호출·생각에서 끊음 (다른 사건은 건너뜀), 답은 진행 줄까지 붙은 finalText 가 아니라 마지막 말" \
   "$(printf '말       예상 소요: 약 7분\nWait (1/2) sleep 75\n말       1회차 완료, 2회차 실행 중입니다.\n말       끝')|답=끝" \
   "$("$AW" peek pk-kchunk -n 10 | sed -n '/최근 활동/,/답/p' | sed '1d;$d' | sed 's/^    //')|답=$(case "$("$AW" peek pk-kchunk)" in *"답          : 끝"*) echo 끝 ;; esac)"
@@ -2725,6 +2734,7 @@ while IFS= read -r line; do
     initialize) printf '{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}},"id":"%s"}\n' "$id" ;;
     session/new) printf '{"jsonrpc":"2.0","result":{"sessionId":"%s","models":{"currentModelId":"gemini-4-neon-high"}},"id":"%s"}\n' "$sid" "$id" ;;
     session/resume)
+      upd '{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"옛 답"}}'
       s=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
       case "$s" in
         bad-*) printf '{"jsonrpc":"2.0","error":{"code":-32603,"message":"Failed to read session %s; retry, or load it with session/load"},"id":"%s"}\n' "$s" "$id" ;;
@@ -2797,6 +2807,8 @@ has "initialize 부터" "$(sed -n 2p "$AL")" '"id":"aw-init","method":"initializ
 has_all "모델은 session/set_model 로, 프롬프트는 session/prompt 로 (JSON 이스케이프), --output-format 은 안 넘김, session/new 의 cwd 는 실행 디렉터리 그대로" "$(cat "$AL")" \
   '"method":"session/set_model","params":{"sessionId":"fake-sid-1","modelId":"gemini-helium-high"}' '"id":"aw-p1","method":"session/prompt"' "!output-format" "\"cwd\":\"$AWD\""
 has "aw peek: 답" "$(awa "$AW" peek ac1 2>&1)" '답:안녕'
+check "follow는 agy ACP의 생각 시작과 조각을 합친 답만 표시" \
+  "$(printf '생각 중\n답:안녕 "따옴표"\nac1: done (종료 코드 0)')" "$(awa "$AW" follow ac1)"
 
 fin_in "$AH" ac2; awa "$AW" wait ac2 --timeout 20 >/dev/null 2>&1
 has_all "수준만 주면 설정 thought_level (set_model 은 안 보냄)" "$(cat "$AL2")" '"configId":"thought_level","value":"low"' "!set_model"
@@ -2897,6 +2909,7 @@ has "이어서도 ACP (세션을 이음)" "$out" "세션 fake-sid-1 이어서"
 fin_in "$AH" ac1-r1; awa "$AW" wait ac1-r1 --timeout 20 >/dev/null 2>&1
 check "이어하기 성공" 0 "$?"
 has_all "session/resume 뒤 모델을 다시 정함" "$(cat "$AL")" '"method":"session/resume","params":{"sessionId":"fake-sid-1"' '"modelId":"gemini-helium-high"'
+has_all "follow는 agy의 session/resume에서 다시 흘린 대화를 건너뜀" "$(awa "$AW" follow ac1-r1)" "답:이어서" "!옛 답"
 hasnt "--no-acp 로 이으면 -p 로" "$(awa "$AW" resume ac1-r1 --no-acp -- 또 2>&1)" "ACP 로 띄움"
 fin_in "$AH" ac1-r2; awa "$AW" wait ac1-r2 --timeout 20 >/dev/null 2>&1
 has "-p 워커를 --acp 로 이음" "$out6" "세션 old-p-sid 이어서"
@@ -2931,6 +2944,7 @@ fin_in "$AH" dv1-r1; awd "$AW" wait dv1-r1 --timeout 20 >/dev/null 2>&1
 check "devin 이어하기 성공" 0 "$?"
 has "devin 은 session/load 로 이음 (resume 이 없음)" "$(cat "$AL")" '"method":"session/load"'
 check "다시 흘린 앞 대화는 답에 섞지 않음" "답:이어서" "$(awd "$AW" result dv1-r1 --field response)"
+has_all "follow는 devin의 session/load에서 다시 흘린 대화를 건너뜀" "$(awd "$AW" follow dv1-r1)" "답:이어서" "!옛 답" "!옛 질문"
 hasnt "AW_ACP=0 이면 devin 도 -p 로" "$(awd "$AW" run -n dv2 -d "$AWD" -- devin -p x --permission-mode dangerous 2>&1)" "ACP 로 띄움"
 has "권한 우회가 없으면 -p 로" "$(awd "$AW" run -n dv3 --acp -d "$AWD" -- devin -p x 2>&1)" "--permission-mode dangerous 가 없습니다"
 has "dangerous 가 아닌 권한 모드면 -p 로" "$(awd "$AW" run -n dv4 --acp -d "$AWD" -- devin -p x --permission-mode smart 2>&1)" "권한 모드 smart 은 ACP 로 옮기지 않습니다"
@@ -3380,6 +3394,11 @@ if [ "$1" = exec ]; then
 fi
 [ "$1" = app-server ] || exit 2
 sid=app-$AW_WORKER; t=0; mode=''; exit_code=0; rejected=0
+live="$AW_HOME/workers/$AW_WORKER/live"
+case "$AW_WORKER" in
+  live-denied) chmod a-w "$live" ;;
+  live-full) rm "$live"; ln -s /dev/full "$live" ;;
+esac
 reply() { printf '{ "result":%s, "id":"%s" }\n' "$1" "$id"; }
 notify() { printf '{"params":%s,"method":"%s"}\n' "$2" "$1"; }
 turn() { notify "$1" '{"turn":{"items":[],"id":"turn-'"$t"'","status":"'"$2"'","error":'"$3"'},"threadId":"'"$sid"'"}'; }
@@ -3424,6 +3443,12 @@ while IFS= read -r line; do
         *'"text":"HOLD-LOCK"'*) pause_server; answer '첫 턴의 답' ;;
         *'"text":"HOLD'*)
           mode=hold
+          notify item/started '{"item":{"type":"reasoning","id":"r1"}}'
+          notify item/reasoning/textDelta '{"itemId":"r1","delta":"숨긴 생각"}'
+          notify item/agentMessage/delta '{"itemId":"m1","delta":"명령을 "}'
+          notify item/agentMessage/delta '{"itemId":"m1","delta":"봅니다"}'
+          notify item/completed '{"item":{"id":"m1","type":"agentMessage","text":"명령을 봅니다"}}'
+          notify item/commandExecution/outputDelta '{"itemId":"inner-id","delta":"긴 출력"}'
           notify item/started '{"item":{"type":"commandExecution","command":"sleep 90","id":"inner-id"},"turnId":"turn-'"$t"'"}' ;;
         *'"text":"RACE"'*) mode=race ;;
         *'"text":"LIMIT"'*)
@@ -3440,7 +3465,12 @@ while IFS= read -r line; do
         *'"text":"SWITCH"'*) answer '다음 턴에서 반영' ;;
         *'"text":"SUMMARY"'*)
           notify turn/completed '{"threadId":"'"$sid"'","turn":{"items":[{"type":"agentMessage","phase":"final_answer","text":"완료 알림의 답","id":"summary-id"}],"status":"completed","id":"turn-'"$t"'"}}' ;;
-        *'"text":"STOP"'*) answer '중단 뒤 답\n둘째 줄에 \"따옴표\"' ;;
+        *'"text":"STOP"'*)
+          notify item/completed '{"item":{"type":"commandExecution","command":"sleep 90","id":"inner-id"}}'
+          notify item/completed '{"item":{"type":"fileChange","changes":[{"path":"a.txt"}],"id":"file-id"}}'
+          notify item/agentMessage/delta '{"itemId":"fake-item","delta":"중단 뒤 답\n"}'
+          notify item/agentMessage/delta '{"itemId":"fake-item","delta":"둘째 "}'
+          answer '중단 뒤 답\n둘째 줄에 \"따옴표\"' ;;
         *'"text":"RESUME"'*) answer '재개한 답' ;;
         *) answer 'app 답' ;;
       esac ;;
@@ -3485,6 +3515,19 @@ done
 awx() {
   env PATH="$XB:$PATH" CODEX_PROFILE_ROOT="$XP" FAKE_APP_LOG="$XB" "$AW" "$@"
 }
+for name in live-ok live-denied live-full; do
+  if [ "$name" = live-full ] && [ ! -c /dev/full ]; then continue; fi
+  if [ "$name" = live-denied ] && [ "$(id -u)" = 0 ]; then continue; fi
+  awx run --app-server -n "$name" -d "$XD" -- codex exec --json test >/dev/null 2>&1
+  fin "$name"
+  [ "$name" != live-ok ] || continue
+  xw="$AW_HOME/workers/$name"
+  check "$name 기록 실패에도 경고 한 번, 정상 out과 결과, 성공 종료" \
+    "1|0|app 답|$(cat "$AW_HOME/workers/live-ok/out")" \
+    "$(grep -c 'live에 기록' "$xw/err")|$(cat "$xw/exit")|$(awx result "$name" --field text)|$(sed "s/$name/live-ok/g" "$xw/out")"
+  check "$name 기록 실패 뒤에도 follow에 완성된 답 표시" \
+    "$(printf 'app 답\n%s: done (종료 코드 0)' "$name")" "$(awx follow "$name" 2>&1)"
+done
 printf 'codex@demo --sandbox workspace-write\ncodex@demo -c model_reasoning_effort=high\n' > "$TMPROOT/app-defaults"
 out=$(AW_DEFAULTS="$TMPROOT/app-defaults" awx run --app-server --profile demo -n app-hold -d "$XD" -- codex exec --json --model=model-a HOLD 2>&1)
 xw="$AW_HOME/workers/app-hold"
@@ -3510,6 +3553,16 @@ has_each "턴을 끊고 새 턴에서 답, 전달 수와 표준 입력 닫기" "
   "$(awx result app-hold --field text)" "$(printf '중단 뒤 답\n둘째 줄에 "따옴표"')" \
   "$(awx status app-hold)" '넣은 메시지 2개, 그중 전달 2개' "$([ -f "$XB/app-hold.eof" ] && printf EOF)" EOF
 has "끝난 워커는 aw say 거절" "$(awx say app-hold -- 늦음 2>&1)" "이미 끝났습니다"
+has_all "app-server는 live에 답 조각을 남기고 생각 내용과 명령 출력 조각은 버림" "$(cat "$xw/live")" \
+  '"type":"item.delta"' '"delta":"명령을 "' '!숨긴 생각' '!긴 출력'
+has_all "out과 logs에는 이전 형식의 완성 사건만 남음" "$(awx logs app-hold)" \
+  '"text":"명령을 봅니다"' '"type":"command_execution"' '!"item.delta"' '!"reasoning"'
+check "live에서 조각과 생각 시작을 빼면 out과 같은 순서와 내용" "$(cat "$xw/out")" \
+  "$(grep -Ev '"type":"(item\.delta|reasoning)"' "$xw/live")"
+check "follow는 app-server의 생각, 명령과 파일을 표시하고 조각에서 빠진 뒷부분만 이어 씀" \
+  "$(printf '생각 중\n명령을 봅니다\n$ sleep 90\n명령 끝 sleep 90\n파일 a.txt\n중단 뒤 답\n둘째 줄에 "따옴표"\napp-hold: done (종료 코드 0)')" \
+  "$(awx follow app-hold)"
+check "app-server의 peek은 조각을 세지 않음" 1 "$(awx peek app-hold | grep -c '명령을 봅니다')"
 
 awx resume app-hold -- RESUME >/dev/null 2>&1
 awx resume app-hold --fork -- RESUME >/dev/null 2>&1
@@ -3528,6 +3581,7 @@ AW_APP_SERVER=1 awx run --no-app-server -n app-off -d "$XD" -- codex exec --json
 x_exp=$(awx run --app-server -n app-unsupported -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
 x_env=$(AW_APP_SERVER=1 awx run -n app-quiet -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
 fin app-default app-env app-off app-unsupported app-quiet
+check "follow는 codex exec에서 완성된 말만 한 번에 표시" "$(printf 'exec 답\napp-default: done (종료 코드 0)')" "$(awx follow app-default)"
 has_each "기본과 끄기는 exec, 환경변수는 켜기, 지원하지 않는 옵션 안내는 명시했을 때만" \
   "$(cat "$XB/app-default.launch")" '|exec --json' "$(cat "$XB/app-env.launch")" "$CODEX_HOME|app-server" \
   "$(cat "$XB/app-off.launch")" '|exec --json' "$(cat "$XB/app-unsupported.launch")" '|exec --json --output-last-message' \
@@ -3646,6 +3700,258 @@ has_each "app-server 워커에서 인계 메모를 받아 새 app-server 워커�
   "$out" 'aw say --interrupt' "$out" '넘김: app-handoff → app-takeover' \
   "$(cat "$AW_HOME/workers/app-takeover/inbox")" "앞 워커의 인계 메모" "$(awx result app-takeover --field text)" 'app 답' \
   "$(awx status app-takeover --json)" '"handed_from":"app-handoff"'
+
+head_ "38. aw follow, 최근 활동부터 종료까지 이어 보기"
+FH="$TMPROOT/follow"
+mkdir -p "$FH"
+cat > "$FH/claude" <<'FAKE'
+#!/bin/sh
+case " $* " in
+  *" --output-format json "*) printf '%s\n' '{"type": "result",' '"result": "마지막 답\n둘째 줄"}'; exit 0 ;;
+esac
+printf '%s\n' '{"type":"system","subtype":"init","session_id":"FL1"}' \
+  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"오래된 말"}]}}' \
+  '{"type":"system","subtype":"thinking_tokens","estimated_tokens":42}' \
+  '{"type":"system","subtype":"thinking_tokens","estimated_tokens":84}' \
+  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"첫 줄\n\"둘째\""}]}}'
+i=0
+while [ ! -f "$F_DIR/go" ]; do
+  i=$((i+1)); [ "$i" -lt 100 ] || exit 2
+  sleep 0.1
+done
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","input":{"file_path":"a.txt"}}]}}' \
+  '{"type":"result","result":"첫 줄\n\"둘째\"","num_turns":1,"session_id":"FL1"}'
+FAKE
+chmod +x "$FH/claude"
+awf() { env PATH="$FH:$PATH" F_DIR="$FH" "$AW" "$@"; }
+awf run -d "$FH" -n fl-c --no-say -- claude --print --output-format=stream-json --verbose '첫 줄
+--output-format=json
+끝' >/dev/null 2>&1
+fw="$AW_HOME/workers/fl-c"
+waitfor 25 grep -q 둘째 "$fw/out"
+"$AW" follow fl-c -n 2 > "$FH/view" &
+fv=$!
+waitfor 25 grep -q 둘째 "$FH/view"
+check "여러 줄 프롬프트 속 형식 옵션은 무시하고 완료된 말과 생각 시작을 한 번만 표시" \
+  "$(printf '생각 중\n첫 줄\n"둘째"')" "$(cat "$FH/view")"
+
+# 첫 읽기에서 멈춘 동안 워커가 새 출력을 남기게 해 지난 활동과 새 활동의 경계를 검사합니다.
+mkdir "$FH/tap"
+cat > "$FH/tap/head" <<'FAKE'
+#!/bin/sh
+if [ "$1" = -c ] && [ "$3" -ef "$F_OUT" ]; then
+  : > "$F_DIR/reading"
+  i=0
+  while [ ! -f "$F_DIR/continue" ]; do
+    i=$((i+1)); [ "$i" -lt 100 ] || exit 2
+    sleep 0.1
+  done
+fi
+exec "$F_HEAD" "$@"
+FAKE
+chmod +x "$FH/tap/head"
+env PATH="$FH/tap:$PATH" F_DIR="$FH" F_HEAD="$(command -v head)" F_OUT="$fw/out" "$AW" follow fl-c -n 0 > "$FH/new" &
+fn=$!
+waitfor 25 test -f "$FH/reading"
+: > "$FH/go"
+fin fl-c
+: > "$FH/continue"
+if waitfor 25 gone "$fv" "$fn"; then wait "$fv" "$fn"; check "워커가 끝나면 follow도 성공으로 끝남" 0 "$?"
+else kill "$fv" "$fn" 2>/dev/null; ng "워커가 끝나도 follow가 남음"; fi
+check "-n 0은 지난 활동을 읽는 동안 붙은 새 활동도 표시" "$(printf '도구 Read a.txt\nfl-c: done (종료 코드 0)')" "$(cat "$FH/new")"
+check "claude 완성된 말은 한 번만, 끝에 도구와 종료 상태" \
+  "$(printf '생각 중\n첫 줄\n"둘째"\n도구 Read a.txt\nfl-c: done (종료 코드 0)')" "$(cat "$FH/view")"
+has_each "claude 결과, 진행, 세션과 상태 유지" \
+  "$("$AW" result fl-c --field result)" "$(printf '첫 줄\n"둘째"')" "$("$AW" peek fl-c)" "Read     a.txt" \
+  "$("$AW" status fl-c --json)" '"session":"FL1"' "$("$AW" list --json --name fl-c)" '"state":"done"'
+awf handoff fl-c --no-ask --to claude -n fl-h >/dev/null 2>&1
+awf run -n fl-j -- claude -p --output-format json 작업 >/dev/null 2>&1
+"$AW" run -n fl-t -- sh -c 'printf "옛 줄\n줄 1\n마지막"; exit 7' >/dev/null 2>&1
+fj='{"type":"stream_event","text":"정상"}'
+"$AW" run -n fl-raw -- printf '%s\n' "$fj" >/dev/null 2>&1
+fin fl-j fl-t fl-h fl-raw
+has_all "일반 실행과 handoff 모두 claude 조각 옵션을 자동으로 붙이지 않음" \
+  "$(cat "$fw/cmd" "$AW_HOME/workers/fl-h/cmd")" "--print" "-p" "!--include-partial-messages"
+check "일반 명령의 JSON은 follow와 result에 그대로" "$(printf '%s\nfl-raw: done (종료 코드 0)|정상' "$fj")" \
+  "$("$AW" follow fl-raw)|$("$AW" result fl-raw --field text)"
+has_all "실시간 정보가 없는 json은 안내와 답만" "$("$AW" follow fl-j)" \
+  "실시간 출력이 없습니다" "$(printf '마지막 답\n둘째 줄')" '!"result"' 'done (종료 코드 0)'
+
+# json 워커가 끝나자마자 폴더가 사라지면 pid나 exit만 기다리지 않습니다.
+fg="$AW_HOME/workers/fl-gone"
+mkdir "$fg"; cp "$AW_HOME/workers/fl-j/args" "$AW_HOME/workers/fl-j/cmd" "$AW_HOME/workers/fl-j/meta" "$fg/"
+printf '%s\n' "$$" > "$fg/pid"
+"$AW" follow fl-gone > "$FH/gone" 2>&1 &
+fv=$!
+waitfor 25 grep -q '실시간 출력' "$FH/gone"
+mv "$fg" "$FH/removed"
+if waitfor 20 gone "$fv"; then
+  wait "$fv"; rc=$?
+  has_all "json 워커의 기록이 지워지면 알리고 종료" "$(cat "$FH/gone") rc=$rc" '기록이 지워졌습니다' 'rc=4'
+else kill "$fv" 2>/dev/null; ng "json 워커의 기록을 지워도 follow가 남음"; fi
+
+# 명령 PID가 사라져도 run.sh가 종료 코드를 쓰기 전까지 살아 있습니다.
+fd="$AW_HOME/workers/fl-delay"
+mkdir "$fd"; printf 'name=fl-delay\n' > "$fd/meta"; printf 'codex\n' > "$fd/cmd"
+printf '%s\n' '{"type":"item.delta","item":{"id":"a","type":"agent_message","delta":"끝"}}' > "$fd/live"
+sh -c 'echo "$$" > "$1/pgid"; sleep 2; printf "%s" "$2" >> "$1/live"; echo 0 > "$1/exit"' sh "$fd" \
+  '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"끝까지"}}' &
+fp=$!
+waitfor 10 test -s "$fd/pgid"
+"$AW" follow fl-delay > "$FH/delay" &
+fv=$!
+waitfor 7 grep -q 끝 "$FH/delay"
+check "종료 처리 중에도 먼저 받은 조각을 표시" "끝" "$(cat "$FH/delay")"
+wait "$fp"
+if waitfor 20 gone "$fv"; then
+  wait "$fv"
+  check "종료 정리가 길어도 마지막 말과 성공 상태를 확인" "$(printf '끝까지\nfl-delay: done (종료 코드 0)')" "$(cat "$FH/delay")"
+else kill "$fv" 2>/dev/null; ng "종료 정리 후에도 follow가 남음"; fi
+check "줄바꿈 없이 끝난 마지막 사건도 -n 0에서는 지난 활동" \
+  "fl-delay: done (종료 코드 0)" "$("$AW" follow fl-delay -n 0)"
+out=$("$AW" follow fl-t -n 2); rc=$?
+check "일반 명령은 최근 두 줄 그대로, 실패하면 wait과 같은 코드" \
+  "$(printf '줄 1\n마지막\nfl-t: failed (종료 코드 7)')|1" "$out|$rc"
+check "이미 끝난 워커에 -n 0이면 종료 상태만" "fl-c: done (종료 코드 0)" "$("$AW" follow -n 0 fl-c)"
+"$AW" follow no-such >/dev/null 2>&1; rc1=$?
+"$AW" follow fl-c fl-j >/dev/null 2>&1; rc2=$?
+"$AW" follow fl-c -n -1 >/dev/null 2>&1; rc3=$?
+check "없는 이름, 여러 이름, 잘못된 줄 수를 거절" '4 1 1' "$rc1 $rc2 $rc3"
+
+head_ "39. follow 기록 복구와 종료 처리"
+follow_fixture() {
+  fd="$AW_HOME/workers/$1"
+  mkdir "$fd"
+  printf 'name=%s\n' "$1" > "$fd/meta"
+  printf '%s\n' "$2" > "$fd/cmd"
+  printf '%s\n' "$$" > "$fd/pid"
+  if [ "$3" = done ]; then echo 0 > "$fd/exit"; fi
+}
+follow_ended() {
+  if ! waitfor 25 gone "$fv"; then
+    kill "$fv" 2>/dev/null
+    ng "$1 follow가 남음"
+  fi
+  wait "$fv"; rc=$?
+}
+
+follow_fixture fl-space codex done
+printf '%s\n' '{"type": "item.completed", "item": {"id": "t1", "type": "reasoning", "text": "HIDDEN"}}' \
+  '{"type": "item.completed", "item": {"id": "t2", "type": "agent_message", "text": "공백 포함"}}' > "$fd/out"
+check "공백이 있는 codex 사건에서 생각 내용은 숨기고 말은 표시" \
+  "$(printf '생각 중\n공백 포함\nfl-space: done (종료 코드 0)')" "$("$AW" follow fl-space)"
+for agent in codex claude agy devin kiro-cli; do
+  follow_fixture "fl-unknown-$agent" "$agent" done
+  echo '{"type": "new_event", "text": "HIDDEN"}' > "$fd/out"
+  check "$agent 낯선 사건은 원문을 내지 않음" "fl-unknown-$agent: done (종료 코드 0)" "$("$AW" follow "fl-unknown-$agent")"
+done
+follow_fixture fl-block claude done
+printf "%s\n" "'claude' '-p' '--output-format' 'stream-json' '--verbose' '--' '--output-format=json'" > "$fd/args"
+printf '%s\n' '{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "HIDDEN"}, {"text": "ONE", "type": "text"}, {"text": "TWO", "type": "text"}, {"type": "tool_use", "name": "Read", "input": {"blocks": [{"type": "text", "text": "HIDDEN"}]}}]}}' \
+  '{"type": "result", "result": "마친 답"}' > "$fd/out"
+check "claude는 -- 뒤 옵션을 무시하고 각 말 블록과 최종 답을 표시하며 생각과 중첩 입력은 숨김" \
+  "$(printf '생각 중\nONE\nTWO\n도구 Read\n마친 답\nfl-block: done (종료 코드 0)')" "$("$AW" follow fl-block)"
+
+for agent in kiro-cli agy claude; do
+  follow_fixture "fl-final-$agent" "$agent" done
+  case "$agent" in
+    kiro-cli) printf '%s\n' '{"type":"sessionUpdate","data":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"앞"}}}}' \
+        '{"type":"runFinished","data":{"finalText":"앞뒤"}}' ;;
+    agy) printf '%s\n' '{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"앞"}}' \
+        '{"response":"앞뒤"}' ;;
+    claude) printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"앞"}]}}' \
+        '{"type":"result","result":"앞뒤"}' ;;
+  esac > "$fd/out"
+  check "$agent 최종 답에서 조각에 없던 뒷부분만 이어 씀" \
+    "$(printf '앞뒤\nfl-final-%s: done (종료 코드 0)' "$agent")" "$("$AW" follow "fl-final-$agent")"
+done
+
+follow_fixture fl-repair codex done
+echo '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"PART DONE"}}' > "$fd/out"
+for problem in empty partial denied; do
+  : > "$fd/live"
+  case "$problem" in
+    partial) echo '{"type":"item.delta","item":{"id":"a","type":"agent_message","delta":"PART"}}' > "$fd/live" ;;
+    denied) chmod a-r "$fd/live" ;;
+  esac
+  check "$problem live 기록은 out으로 보완하고 표준 오류 없이 한 번만 표시" \
+    "$(printf 'PART DONE\nfl-repair: done (종료 코드 0)')" "$("$AW" follow fl-repair 2>&1)"
+done
+
+for format in json stream; do
+  if [ "$format" = json ]; then
+    follow_fixture fl-past-json claude running
+    printf "%s\n" "'claude' '-p' '--output-format' 'json'" > "$fd/args"
+    printf '%s' '{"type":"result","result":"PAST"}' > "$fd/out"
+  else
+    follow_fixture fl-past-stream codex running
+    printf '%s' '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"PAST"}}' > "$fd/out"
+  fi
+  rm -f "$FH/reading" "$FH/continue"
+  env PATH="$FH/tap:$PATH" F_DIR="$FH" F_HEAD="$(command -v head)" F_OUT="$fd/out" \
+    "$AW" follow "fl-past-$format" -n 0 > "$FH/past" 2>&1 &
+  fv=$!
+  if [ "$format" = json ]; then waitfor 15 grep -q '실시간 출력' "$FH/past"
+  else waitfor 15 test -f "$FH/reading"; fi
+  echo 0 > "$fd/exit"
+  : > "$FH/continue"
+  follow_ended "$format"
+  has_all "$format -n 0은 줄바꿈 없는 과거 답 뒤에 종료 기록만 생기면 답을 생략" \
+    "$(cat "$FH/past") rc=$rc" 'done (종료 코드 0)' 'rc=0' '!PAST'
+done
+
+follow_fixture fl-reuse codex running
+echo '{"type":"item.delta","item":{"id":"a","type":"agent_message","delta":"OLD"}}' > "$fd/live"
+"$AW" follow fl-reuse > "$FH/reuse" 2>&1 &
+fv=$!
+waitfor 15 grep -q OLD "$FH/reuse"
+mv "$fd" "$FH/old-record"
+follow_fixture fl-reuse codex done
+echo '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"NEW"}}' > "$fd/out"
+follow_ended fl-reuse
+has_all "같은 이름의 새 워커가 끝나도 기존 follow는 기록 삭제로 종료" \
+  "$(cat "$FH/reuse") rc=$rc" OLD '기록이 지워졌습니다' 'rc=4' '!NEW' '!done'
+
+follow_fixture fl-retry codex running
+cp "$FH/old-record/live" "$fd/live"
+"$AW" follow fl-retry > "$FH/retry" 2>&1 &
+fv=$!
+waitfor 15 grep -q OLD "$FH/retry"
+echo '{"type":"item.completed","item":{"id":"a","type":"agent_message","text":"OLD NEW"}}' > "$FH/next"
+mv "$FH/next" "$fd/live"; : > "$fd/out.model"; echo 0 > "$fd/exit"
+follow_ended fl-retry
+check "재시도에서 같은 id를 써도 지난 조각을 빼지 않음" \
+  "$(printf 'OLD\nOLD NEW\nfl-retry: done (종료 코드 0)')" "$(cat "$FH/retry")"
+
+follow_fixture fl-signal codex running
+cp "$FH/old-record/live" "$fd/live"
+for sig in TERM HUP; do
+  "$AW" follow fl-signal > "$FH/signal-$sig" 2>&1 &
+  fv=$!
+  waitfor 15 grep -q OLD "$FH/signal-$sig"
+  children=$(kids_of "$fv")
+  kill -"$sig" "$fv"
+  follow_ended "$sig"
+  if [ -n "$children" ] && waitfor 10 gone $children; then ok "$sig 부모에게만 보내도 하위 프로세스를 거둠"
+  else ng "$sig 하위 프로세스 정리"; fi
+done
+echo 0 > "$fd/exit"
+
+if command -v perl >/dev/null 2>&1; then
+  follow_fixture fl-zombie codex running
+  rm "$fd/pid"
+  perl -e 'my $pid = fork; die unless defined $pid; exit 0 unless $pid;
+    open(my $f, ">", "$ARGV[0]/pgid") or die; print $f "$pid\n"; close $f;
+    for (1..100) { last if -f "$ARGV[0]/reap"; select undef, undef, undef, 0.1; } wait' "$fd" &
+  fp=$!
+  waitfor 15 test -s "$fd/pgid"
+  "$AW" follow fl-zombie > "$FH/zombie" 2>&1 &
+  fv=$!
+  follow_ended fl-zombie
+  : > "$fd/reap"; wait "$fp"
+  check "회수되지 않은 run.sh는 종료 기록을 계속 기다리지 않음" \
+    'fl-zombie: lost (종료 코드 없음)|1' "$(cat "$FH/zombie")|$rc"
+fi
 
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
