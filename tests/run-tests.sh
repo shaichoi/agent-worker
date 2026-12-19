@@ -10,7 +10,9 @@ SRC_DIR=$(cd -- "$(dirname -- "$0")/.." && pwd)
 AW="$SRC_DIR/aw"
 PASS=0
 FAIL=0
+SKIP=0
 
+skip()  { SKIP=$((SKIP+$1)); printf '  건너뜀 %d개 (%s)\n' "$1" "$2"; }
 ok()    { PASS=$((PASS+1)); printf '  \033[32mOK\033[0m   %s\n' "$1"; }
 ng()    { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n' "$1"; }
 head_() { printf '\n\033[1m%s\033[0m\n' "$1"; }
@@ -72,8 +74,11 @@ state_in() { # <AW_HOME> <워커>  list --json 의 상태
   env AW_HOME="$1" "$AW" list --json | sed -n 's/.*"name":"'"$2"'","state":"\([a-z]*\)".*/\1/p'
 }
 
-TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/aw-test.XXXXXX")
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/aw-test.XXXXXX") || exit 1
 trap 'rm -rf "$TMPROOT"' EXIT
+# macOS 의 TMPDIR 끝 빗금과 /tmp, /var 링크를 풀어 실제 경로로 비교합니다.
+tmp_real=$(CDPATH= cd -- "$TMPROOT" && pwd -P) || exit 1
+TMPROOT=$tmp_real
 export AW_HOME="$TMPROOT/awhome"
 # 이 컴퓨터에 켜 둔 지시문과 기본 옵션이 시험용 명령에 붙지 않게 합니다 (그 시험은 따로 켬).
 export AW_BRIEF="$TMPROOT/brief"
@@ -104,14 +109,39 @@ export AW_PROFILES="$TMPROOT/profiles-conf"
 
 head_ "1. 문법 검사"
 for s in sh bash zsh; do
-  command -v "$s" >/dev/null 2>&1 || continue
+  command -v "$s" >/dev/null 2>&1 || { skip 2 "$s 없음"; continue; }
   if "$s" -n "$AW" 2>/dev/null; then ok "$s -n aw"; else ng "$s -n aw"; fi
+  if "$s" -n "$0"; then ok "$s -n $0"; else ng "$s -n $0"; fi
 done
+# bash 3.2 는 명령 치환 안에서 패턴 앞에 괄호가 없으면 패턴 끝을 명령 치환 끝으로 읽습니다.
+# 새 bash 에서도 한 줄로 쓴 case 의 첫 패턴을 검사합니다.
+if LC_ALL=C grep -nE '\$\([[:blank:]]*case[[:blank:]]+.*[[:blank:]]in[[:blank:]]+[^([:blank:]]' "$AW" "$0"; then
+  ng 'bash 3.2 명령 치환 안의 case 패턴에 여는 괄호가 없음'
+elif [ "$?" -eq 1 ]; then
+  ok 'bash 3.2 명령 치환 안의 case 패턴'
+else
+  ng 'bash 3.2 명령 치환 검사 실패'
+fi
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -S error "$AW" >/dev/null 2>&1 && ok "shellcheck (error 수준)" || ng "shellcheck 오류"
 else
-  echo "  (shellcheck 없음: 생략)"
+  skip 1 "shellcheck 없음"
 fi
+
+# GNU 와 BSD script 는 명령을 받는 방법이 다릅니다.
+tty_kind=''
+if command -v script >/dev/null 2>&1; then
+  if script -qec true /dev/null </dev/null >/dev/null 2>&1; then tty_kind=gnu
+  elif script -q /dev/null true </dev/null >/dev/null 2>&1; then tty_kind=bsd
+  fi
+fi
+in_tty() {
+  case "$tty_kind" in
+    gnu) script -qec "$1" /dev/null ;;
+    # BSD script 는 파이프가 바로 닫히면 첫 답보다 먼저 EOF 를 보낼 수 있습니다.
+    bsd) { cat; sleep 1; } | script -q /dev/null sh -c "$1" ;;
+  esac
+}
 
 head_ "2. 기본 수명 주기"
 "$AW" run -n basic -- sh -c 'echo 한줄; sleep 1; echo 두줄' >/dev/null 2>&1
@@ -131,15 +161,24 @@ check "실패 워커: wait 은 1, 종료 코드 7 기록, 표준 오류 보존, 
 # 프로세스가 사라졌는지 (stop 뒤에 0.2초마다, 최대 3초)
 gone() { for g_p in "$@"; do kill -0 "$g_p" 2>/dev/null && return 1; done; return 0; }
 kids_of() { ps -eo pid=,ppid= | awk -v p="$1" '$2==p {print $1}'; }
-if command -v setsid >/dev/null 2>&1; then
+# macOS 에서는 aw 와 마찬가지로 perl 로 새 세션을 만듭니다.
+setsid_cmd=$(command -v setsid || :)
+if [ -z "$setsid_cmd" ] && command -v perl >/dev/null 2>&1; then
+  setsid_cmd="$TMPROOT/setsid"
+  printf '%s\n' '#!/usr/bin/env perl' 'use POSIX ();' 'defined POSIX::setsid() or die; exec @ARGV;' > "$setsid_cmd"
+  chmod +x "$setsid_cmd"
+fi
+if [ -n "$setsid_cmd" ]; then
   # 명령이 스스로 새 그룹으로 빠져나가면 워커 그룹은 비어 버립니다.
   # 그룹만 보고 "끝났다" 판정하면 명령이 살아남은 채 stopped 로 기록됩니다.
   # 이때 stop 은 몇 초 기다리므로 먼저 띄워 뒤에서 멈추고, 이 절 끝에 봅니다.
-  "$AW" run -n breakout -- setsid sh -c 'sleep 300' >/dev/null 2>&1
+  "$AW" run -n breakout -- "$setsid_cmd" sleep 300 >/dev/null 2>&1
   bpid=$(cat "$AW_HOME/workers/breakout/pid" 2>/dev/null || printf '')
-  # setsid 로 새 세션을 만든 뒤(세션 ID 가 제 pid)에 끊어야 빠져나간 경우를 봅니다
-  escaped() { [ "$(ps -o sid= -p "$bpid" 2>/dev/null | tr -d ' ')" = "$bpid" ]; }
-  waitfor 10 escaped
+  # macOS ps 에는 sid 가 없어 새 그룹의 리더가 됐는지 확인합니다.
+  sid_field=sid
+  ps -o sid= -p $$ >/dev/null 2>&1 || sid_field=pgid
+  escaped() { [ -n "$bpid" ] && [ "$(ps -o "$sid_field=" -p "$bpid" 2>/dev/null | tr -d ' ')" = "$bpid" ]; }
+  waitfor 10 escaped || ng "breakout 이 새 그룹으로 빠져나가지 못함"
   "$AW" stop breakout >/dev/null 2>&1 &
   bstop=$!
 fi
@@ -173,33 +212,35 @@ check "하위 프로세스(2개 이상)까지 stop 이 정리하고 (고아 없�
   "$([ "$nkids" -ge 2 ] && echo 2개이상 || echo "$nkids") $alive $state"
 # 에이전트는 도구 명령을 새 세션으로 떼어 띄웁니다 (실측: claude, codex). 그룹째 끊어도
 # 남으므로, 부모-자식으로 찾은 하위 프로세스도 끊어야 합니다.
-if command -v setsid >/dev/null 2>&1; then
-  "$AW" run -n newsess -- sh -c 'setsid sleep 317 & wait' >/dev/null 2>&1
-  sp_of() { sp=$(ps -eo pid=,args= | awk '$2 == "sleep" && $3 == "317" { print $1 }'); [ -n "$sp" ]; }
+if [ -n "$setsid_cmd" ]; then
+  "$AW" run -n newsess -- sh -c '"$@" & wait' sh "$setsid_cmd" sh -c 'echo $$ > "$AW_HOME/new.pid"; exec sleep 317' >/dev/null 2>&1
+  sp_of() { sp=$(cat "$AW_HOME/new.pid" 2>/dev/null); [ -n "$sp" ]; }
   waitfor 25 sp_of
   "$AW" stop newsess >/dev/null 2>&1
   waitfor 15 gone $sp
   alive=0; for k in $sp; do kill -0 "$k" 2>/dev/null && alive=1; done
   check "stop 이 새 세션으로 빠져나간 하위 프로세스도 끊음" "있었음 0" "$([ -n "$sp" ] && echo 있었음 || echo 안떴음) $alive"
-  for k in $sp; do kill -KILL "$k" 2>/dev/null; done
-fi
-# 워커는 새 세션의 리더로 뜹니다 (setsid, 없으면 perl 의 POSIX::setsid). 터미널에서도 떨어져야 tuios 같은
-# 멀티플렉서가 터미널로 워커를 pane 과 잇지 못합니다.
-if command -v setsid >/dev/null 2>&1 || command -v perl >/dev/null 2>&1; then
+  if [ "$alive" = 1 ]; then kill -KILL "$sp" 2>/dev/null; fi
+
+  # 새 세션은 터미널에서도 떨어져야 멀티플렉서가 워커를 pane 과 잇지 못합니다.
   gpid=$(cat "$AW_HOME/workers/withkids/pgid" 2>/dev/null || printf '')
-  "$AW" run -n sess -- sh -c 'ps -o pgid= -p $$; ps -o tty= -p $$' >/dev/null 2>&1
+  if [ -n "$tty_kind" ]; then
+    in_tty "'$AW' run -n sess -- sh -c 'ps -o pgid= -p \$\$; ps -o tty= -p \$\$'" </dev/null >/dev/null 2>&1
+  else
+    "$AW" run -n sess -- sh -c 'ps -o pgid= -p $$; ps -o tty= -p $$' >/dev/null 2>&1
+  fi
   fin sess
   sg=$(tr -d ' ' < "$AW_HOME/workers/sess/pgid" 2>/dev/null)
   check "새 세션으로 띄우면 pgid 를 남기고, 워커 명령은 run.sh 가 이끄는 그 새 그룹 안" "pgid있음 $sg" \
     "$([ -n "$gpid" ] && echo pgid있음 || echo pgid없음) $("$AW" result sess | sed -n 1p | tr -d ' ')"
-  if tty -s 2>/dev/null; then
+  if [ -n "$tty_kind" ] || tty -s 2>/dev/null; then
     case "$("$AW" result sess | sed -n 2p | tr -d ' ')" in
       '?' | '??' | '') ok "터미널에서 돌려도 워커는 터미널에서 떨어져 뜸" ;;
       *) ng "워커가 터미널을 물려받음: $("$AW" result sess | sed -n 2p)" ;;
     esac
+  else skip 1 "터미널과 가상 터미널 없음"
   fi
-fi
-if command -v setsid >/dev/null 2>&1; then
+
   wait "$bstop"
   waitfor 15 gone "$bpid"
   if [ -n "$bpid" ] && kill -0 "$bpid" 2>/dev/null; then
@@ -208,6 +249,7 @@ if command -v setsid >/dev/null 2>&1; then
   else
     ok "제 그룹으로 빠져나간 명령도 stop 이 정리"
   fi
+else skip 4 "새 세션을 만들 setsid 와 perl 없음"
 fi
 
 head_ "4. 표준 입력"
@@ -301,6 +343,9 @@ set_boot() { # <워커> <부팅 ID>  재부팅 전에 띄운 것처럼 meta 의 
 fin pr-done
 if [ -r /proc/sys/kernel/random/boot_id ]; then
   check "meta 에 부팅 ID 를 적음" "$(cat /proc/sys/kernel/random/boot_id)" "$(sed -n 's/^boot=//p' "$AW_HOME/workers/pr-done/meta")"
+elif boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null) && [ -n "$boot" ]; then
+  check "meta 에 부팅 ID 를 적음" "$boot" "$(sed -n 's/^boot=//p' "$AW_HOME/workers/pr-done/meta")"
+else skip 1 "부팅 ID 를 조회할 수 없음"
 fi
 check "lost 가 없으면 그렇게 알림" "프로세스가 사라진 워커가 없습니다." "$("$AW" prune 2>&1)"
 
@@ -325,7 +370,7 @@ touch -t 202001010000 "$AW_HOME/workers/pr-young"
 "$AW" prune >/dev/null 2>&1
 check "pid 가 없는 워커: 갓 만든 것은 남기고 오래된 것은 지움" "남김 지움" "$young $([ -d "$AW_HOME/workers/pr-young" ] && echo 남김 || echo 지움)"
 
-if command -v setsid >/dev/null 2>&1; then
+if [ -n "$setsid_cmd" ]; then
   # 그룹째 죽어 종료 코드를 남기지 못한 워커
   "$AW" run -n pr-lost -- sleep 30 >/dev/null 2>&1
   pl_pid=$(cat "$AW_HOME/workers/pr-lost/pid")
@@ -357,6 +402,7 @@ dir=$([ -d "$AW_HOME/workers/pr-kids" ] && echo 남음 || echo 지워짐)" "남�
   has_all "worktree 에 변경이 있으면 알리고 그 worktree 는 그대로 남김" "$("$AW" prune 2>&1)
 file=$([ -f "$REPO/.aw-worktrees/pr-wt/new.txt" ] && echo 남음 || echo 지워짐)" "커밋하지 않은 변경이 있습니다" "file=남음"
   "$AW" rm pr-wt >/dev/null 2>&1
+else skip 5 "새 세션을 만들 setsid 와 perl 없음"
 fi
 "$AW" clean >/dev/null 2>&1
 
@@ -597,7 +643,7 @@ has_all "limits 주제에 에이전트마다 파일 입력법" "$("$AW" help lim
 
 head_ "14. 다른 셸에서 호출"
 for s in bash zsh; do
-  command -v "$s" >/dev/null 2>&1 || continue
+  command -v "$s" >/dev/null 2>&1 || { skip 1 "$s 없음"; continue; }
   out=$("$s" -c "AW_HOME='$AW_HOME' '$AW' run -n from-$s -- echo 안녕 >/dev/null 2>&1; AW_HOME='$AW_HOME' '$AW' wait from-$s >/dev/null 2>&1; AW_HOME='$AW_HOME' '$AW' result from-$s" 2>&1)
   check "$s 에서 호출" 안녕 "$out"
 done
@@ -623,9 +669,9 @@ printf 'claude --permission-mode bypassPermissions\ncodex --sandbox workspace-wr
 "$AW" run -n r-claude -- claude -p --output-format json 원래 >/dev/null 2>&1
 "$AW" wait r-claude >/dev/null 2>&1
 before=$(sed -n 's/^session=//p' "$AW_HOME/workers/r-claude/meta")
-st=$(case "$("$AW" status r-claude)" in *SID1*) echo SID1 ;; esac)
+st=$(case "$("$AW" status r-claude)" in (*SID1*) echo SID1 ;; esac)
 check "세션 ID: meta 에는 아직 없고 (찾기는 처음 볼 때), aw status 가 보여 주며 meta 에 적어 둠, list --json 에 session 필드" \
-  "|SID1|SID1|있음" "$before|$st|$(sed -n 's/^session=//p' "$AW_HOME/workers/r-claude/meta")|$(case "$("$AW" list --json)" in *'"session":"SID1"'*) echo 있음 ;; esac)"
+  "|SID1|SID1|있음" "$before|$st|$(sed -n 's/^session=//p' "$AW_HOME/workers/r-claude/meta")|$(case "$("$AW" list --json)" in (*'"session":"SID1"'*) echo 있음 ;; esac)"
 
 # 에이전트별 argv
 "$AW" resume r-claude -- 새프롬프트 >/dev/null 2>&1
@@ -726,7 +772,7 @@ out=$("$AW" resume r-devin -- 이어서 2>&1)
 "$AW" wait r-devin-r1 >/dev/null 2>&1
 check "devin: 세션 ID 를 못 뽑으면 meta 에 안 적고, -c 로 간다고 알리며 -p 뒤에 프롬프트를 두고 -c 를 붙임" \
   "|-c 알림|$(printf -- '-p\n이어서\n-c\n--model\nM')" \
-  "$before|$(case "$out" in *"-c"*) echo '-c 알림' ;; esac)|$("$AW" errs r-devin-r1)"
+  "$before|$(case "$out" in (*"-c"*) echo '-c 알림' ;; esac)|$("$AW" errs r-devin-r1)"
 
 # kiro-cli: chat 뒤에 --resume-id 를 붙이고, 맨 끝 프롬프트를 갈아 끼움
 "$AW" run -n r-kiro -- kiro-cli chat --output-format stream-json 원래 >/dev/null 2>&1
@@ -811,7 +857,7 @@ printf '%s\n' claude --resume SID1 -p --add-dir /tmp --output-format json --verb
 out=$(ml resume ml-old -- "$ML2" 2>&1); ml wait ml-old-r1 >/dev/null 2>&1
 check "옛 기록: 쪼개진 앞 프롬프트 조각을 걷어내고 (옵션과 값은 남김) 걷어냈다고 알림" \
   "$(printf 'argc=11\n<--resume>\n<SID1>\n<-p>\n<--add-dir>\n</tmp>\n<--output-format>\n<json>\n<--verbose>\n<%s>\n<--permission-mode>\n<bypassPermissions>' "$ML2")|조각 5줄" \
-  "$(ml errs ml-old-r1)|$(case "$out" in *"조각 5줄"*) echo '조각 5줄' ;; esac)"
+  "$(ml errs ml-old-r1)|$(case "$out" in (*"조각 5줄"*) echo '조각 5줄' ;; esac)"
 printf '%s\n' devin -p '첫 줄' '둘째 줄' -c --model M > "$AW_HOME/workers/ml-old/cmd.orig"
 cp "$AW_HOME/workers/ml-old/cmd.orig" "$AW_HOME/workers/ml-old/cmd"; rm -f "$AW_HOME/workers/ml-old/args"
 ml resume ml-old -n ml-old-d -- 새것 >/dev/null 2>&1; ml wait ml-old-d >/dev/null 2>&1
@@ -960,8 +1006,8 @@ files=$(kept)" "~/.config/agent-worker/defaults" "멈출 워커: un-long" "브�
 uaw "$IH/bin/aw" uninstall < /dev/null >/dev/null 2>&1; rc=$?
 check "uninstall: 터미널이 아니고 --yes 가 없으면 코드 1, 지우지 않음" "1 그대로" "$rc $(kept)"
 
-if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
-  un_tty() { printf '%s\n' "$1" | script -qec "env -u AW_DEFAULTS -u AW_BRIEF -u AW_PICK -u AW_PICK_KEYFILE -u AW_CONFIG HOME='$IH' XDG_CONFIG_HOME='$IH/.config' AW_HOME='$IH/awhome' AW_PREFIX='$IH/bin' PATH='$IH/fakebin:/usr/bin:/bin' sh '$IH/bin/aw' uninstall" /dev/null 2>&1; }
+if [ -n "$tty_kind" ]; then
+  un_tty() { printf '%s\n' "$1" | in_tty "env -u AW_DEFAULTS -u AW_BRIEF -u AW_PICK -u AW_PICK_KEYFILE -u AW_CONFIG HOME='$IH' XDG_CONFIG_HOME='$IH/.config' AW_HOME='$IH/awhome' AW_PREFIX='$IH/bin' PATH='$IH/fakebin:/usr/bin:/bin' sh '$IH/bin/aw' uninstall" 2>&1; }
   has_all "uninstall: 터미널이면 한 번 묻고, n 이면 지우지 않음" "$(un_tty n)
 files=$(kept)" "모두 지울까요? [y/N]" "files=그대로"
 fi
@@ -973,10 +1019,11 @@ check "uninstall --yes: 실행 파일·기록·설정·우리 스킬·worktree(.
 [ -n "$un_pid" ] && kill "$un_pid" 2>/dev/null
 
 # 터미널에서 y 로 답하면 지움
-if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
+if [ -n "$tty_kind" ]; then
   inst --no-skill
   un_tty y >/dev/null
   if [ -e "$IH/bin/aw" ]; then ng "uninstall: y 인데 안 지움"; else ok "uninstall: y 로 답하면 지움"; fi
+else skip 2 "script 로 가상 터미널을 열 수 없어 대화형 제거 생략"
 fi
 
 # 저장소에서 돌리면(uninstall.sh, ./aw uninstall) 저장소의 aw 는 남기고 설치한 aw 를 지움
@@ -998,6 +1045,7 @@ if [ "$(id -u)" -ne 0 ]; then
   inst --skill; rc=$?
   chmod 755 "$IH/.claude"
   if [ "$rc" -eq 0 ] && [ -x "$IH/bin/aw" ]; then ok "스킬을 못 넣어도 aw 설치는 끝까지 감"; else ng "스킬 실패가 설치를 깨뜨림 (코드 $rc)"; fi
+else skip 1 "root 는 스킬 폴더의 쓰기 제한을 받지 않음"
 fi
 
 # curl ... | sh 경로: 옆에 aw 가 없으면 받아오고, 스킬은 그 aw 안에 들어 있음 (file:// 로 흉내)
@@ -1012,15 +1060,16 @@ if command -v curl >/dev/null 2>&1; then
   pipe_inst --skill
   check "파이프 설치는 aw 만 넣고 스킬은 묻지 않고 넣지 않음, --skill 이면 스킬을 넣음" "aw만 스킬넣음" \
     "$first $([ -f "$IH/.claude/skills/agent-worker/SKILL.md" ] && echo 스킬넣음 || echo 스킬없음)"
-  if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
+  if [ -n "$tty_kind" ]; then
     # 파이프로 받은 스크립트도 터미널(/dev/tty)로 물어봄: claude 는 y, agy 는 그냥 Enter (기본 아니오)
     fresh; mkdir -p "$IH/empty" "$IH/.claude"; fake agy
-    printf 'y\n\n' | script -qec "cd '$IH/empty' && env -u AW_DEFAULTS -u AW_BRIEF HOME='$IH' XDG_CONFIG_HOME='$IH/.config' AW_PREFIX='$IH/bin' PATH='$IH/fakebin:/usr/bin:/bin' AW_RAW_URL='file://$AW' sh < '$SRC_DIR/install.sh'" /dev/null >/dev/null 2>&1
+    printf 'y\n\n' | in_tty "cd '$IH/empty' && env -u AW_DEFAULTS -u AW_BRIEF HOME='$IH' XDG_CONFIG_HOME='$IH/.config' AW_PREFIX='$IH/bin' PATH='$IH/fakebin:/usr/bin:/bin' AW_RAW_URL='file://$AW' sh < '$SRC_DIR/install.sh'" >/dev/null 2>&1
     check "파이프 설치도 터미널로 물음: y 로 고른 곳엔 넣고 그냥 Enter 면 넣지 않음 (기본 아니오)" "넣음 안넣음" \
       "$([ -f "$IH/.claude/skills/agent-worker/SKILL.md" ] && echo 넣음 || echo 안넣음) $([ -e "$IH/.gemini" ] && echo 넣음 || echo 안넣음)"
+  else skip 1 "script 로 가상 터미널을 열 수 없어 대화형 파이프 설치 생략"
   fi
 else
-  echo "  (curl 없음: 파이프 설치 시험 생략)"
+  skip 2 "curl 이 없어 파이프 설치 생략"
 fi
 
 head_ "17. 설치 점검 (aw setup)"
@@ -1029,23 +1078,23 @@ out=$(env HOME="$IH" PATH="$IH/fakebin:/usr/bin:/bin" AW_DEFAULTS="$IH/defaults"
 has_all "점검 출력에 다섯 단계, 터미널이 아니면 아무것도 바꾸지 않음" "$out
 changed=$([ -e "$IH/defaults" ] || [ -e "$IH/.agents" ] && echo 바꿈 || echo 그대로)" \
   "[1/5] 기본 옵션" "[2/5] 워커 지시문" "[3/5] 에이전트 CLI" "[4/5] 에이전트 스킬" "[5/5] PATH" "아무것도 바꾸지 않습니다" "changed=그대로"
-if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
+if [ -n "$tty_kind" ]; then
   # 가상 터미널로 답을 넣습니다: 권한 옵션은 n, 스킬은 y
   fresh; fake codex
-  printf 'n\nn\ny\n' | script -qec "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" /dev/null >/dev/null 2>&1
+  printf 'n\nn\ny\n' | in_tty "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" >/dev/null 2>&1
   check "권한 옵션은 n 이면 켜지 않고, 스킬은 y 면 넣음" "안켬 넣음" \
     "$([ -e "$IH/defaults" ] && echo 켬 || echo 안켬) $([ -f "$IH/.agents/skills/agent-worker/SKILL.md" ] && echo 넣음 || echo 안넣음)"
   fresh; fake codex
-  printf 'y\n\n\n' | script -qec "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" /dev/null >/dev/null 2>&1
+  printf 'y\n\n\n' | in_tty "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" >/dev/null 2>&1
   check "권한 옵션은 y 면 켬, 새 스킬은 그냥 Enter 면 넣지 않음 (기본 아니오), 지시문은 그냥 Enter 면 켬 (기본 예)" "켬 안넣음 켬" \
     "$([ -f "$IH/defaults" ] && echo 켬 || echo 안켬) $([ -e "$IH/.agents" ] && echo 넣음 || echo 안넣음) $([ -f "$IH/brief" ] && echo 켬 || echo 안켬)"
   # 이미 넣은 스킬을 새 버전으로 바꾸는 건 기본 예
   fresh; fake codex
   awh skill install >/dev/null 2>&1; printf '추가된 줄\n' >> "$IH/.agents/skills/agent-worker/SKILL.md"
-  printf '\n\n\n' | script -qec "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" /dev/null >/dev/null 2>&1
+  printf '\n\n\n' | in_tty "env HOME='$IH' PATH='$IH/fakebin:/usr/bin:/bin' AW_DEFAULTS='$IH/defaults' AW_BRIEF='$IH/brief' '$AW' setup" >/dev/null 2>&1
   check "옛 버전은 그냥 Enter 면 최신으로 (기본 예)" 최신 "$(state_of_agent codex)"
 else
-  echo "  (script 없음: 대화형 점검 시험 생략)"
+  skip 3 "script 로 가상 터미널을 열 수 없어 대화형 점검 생략"
 fi
 
 head_ "18. 진행 상황 (aw peek / aw watch)"
@@ -1149,6 +1198,7 @@ if command -v bash >/dev/null 2>&1; then
   has_all "MCP 도우미는 지금 실행 중에서 빼고 진짜 명령은 보임" "$uh" "sleep 36" "!kordoc mcp"
   until_has 25 "sleep 36" "$AW" peek pk-acp
   has_all "kiro-cli 의 acp-server 는 지금 실행 중에서 빼고 진짜 명령은 보임" "$uh" "sleep 36" "!acp-server"
+else skip 2 "bash 가 없어 exec -a 로 하위 명령 이름을 지정할 수 없음"
 fi
 
 until_has 25 "npm test -- auth" "$AW" peek pk-claude
@@ -1171,7 +1221,7 @@ has_all "follow는 agy의 단계별 조각과 도구를 구분" "$("$AW" follow 
   "$(printf '먼저 보겠습니다\n도구 run_command ls\n다 \n새 단계')" '!"step_update"'
 check "kiro-cli: 조각을 이어 붙이고 도구 호출·생각에서 끊음 (다른 사건은 건너뜀), 답은 진행 줄까지 붙은 finalText 가 아니라 마지막 말" \
   "$(printf '말       예상 소요: 약 7분\nWait (1/2) sleep 75\n말       1회차 완료, 2회차 실행 중입니다.\n말       끝')|답=끝" \
-  "$("$AW" peek pk-kchunk -n 10 | sed -n '/최근 활동/,/답/p' | sed '1d;$d' | sed 's/^    //')|답=$(case "$("$AW" peek pk-kchunk)" in *"답          : 끝"*) echo 끝 ;; esac)"
+  "$("$AW" peek pk-kchunk -n 10 | sed -n '/최근 활동/,/답/p' | sed '1d;$d' | sed 's/^    //')|답=$(case "$("$AW" peek pk-kchunk)" in (*"답          : 끝"*) echo 끝 ;; esac)"
 check "agy: 단계(step_index)마다, DONE 이나 도구 단계에서 끊음" \
   "$(printf '말       먼저 보겠습니다\nrun_command ls\n말       다\n말       새 단계')" \
   "$("$AW" peek pk-achunk -n 10 | sed -n '/최근 활동/,/결과/p' | sed '1d;$d' | sed 's/^    //')"
@@ -1184,7 +1234,7 @@ until_has 25 "마지막문장" "$AW" peek pk-oneline
 one=$uh; all=$("$AW" peek)
 utf8=있음; command -v iconv >/dev/null 2>&1 && { printf '%s\n' "$all" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || utf8=깨짐; }
 check "한 줄로 긴 텍스트는 끝(최신)을 보여 줌 (이름으로 볼 때, 짧게 볼 때도 UTF-8 이 안 깨지게)" "있음 있음 있음" \
-  "$(case "$one" in *마지막문장*) echo 있음 ;; *) echo 없음 ;; esac) $(printf '%s\n' "$all" | grep -A2 '^pk-oneline' | grep -q 마지막문장 && echo 있음 || echo 없음) $utf8"
+  "$(case "$one" in (*마지막문장*) echo 있음 ;; (*) echo 없음 ;; esac) $(printf '%s\n' "$all" | grep -A2 '^pk-oneline' | grep -q 마지막문장 && echo 있음 || echo 없음) $utf8"
 has_all "aw peek 은 실행 중인 워커를 보여 주고 끝난 워커는 뺌" "$all" "pk-long  running" "!pk-done"
 "$AW" peek nobody >/dev/null 2>&1; rc=$?
 has_all "끝난 워커를 이름으로 보면 결과 안내, 없는 워커는 거절" "$("$AW" peek pk-done)
@@ -1359,10 +1409,10 @@ has_all "텍스트: 잘려도 binary file matches 없이 최근 출력의 마지
 until_has 25 "(새 명령)" "$AW" peek la-cmd; la1=$uh
 until_has 25 "(파일 변경)" "$AW" peek la-file
 check "마지막 활동의 출처: 새로 뜬 명령, 작업 폴더의 파일 변경" "새 명령|파일 변경" \
-  "$(case "$la1" in *"(새 명령)"*) echo '새 명령' ;; esac)|$(case "$uh" in *"(파일 변경)"*) echo '파일 변경' ;; esac)"
+  "$(case "$la1" in (*"(새 명령)"*) echo '새 명령' ;; esac)|$(case "$uh" in (*"(파일 변경)"*) echo '파일 변경' ;; esac)"
 until_has 25 "조용함" env AW_QUIET=2 "$AW" peek q-quiet; qq=$uh
 check "조용하면 조용함을 알리고, 계속 출력하면 조용함이 아님" "조용함 아님" \
-  "$(case "$qq" in *조용함*) echo 조용함 ;; *) echo 아님 ;; esac) $(case "$(AW_QUIET=5 "$AW" peek q-busy)" in *조용함*) echo 조용함 ;; *) echo 아님 ;; esac)"
+  "$(case "$qq" in (*조용함*) echo 조용함 ;; (*) echo 아님 ;; esac) $(case "$(AW_QUIET=5 "$AW" peek q-busy)" in (*조용함*) echo 조용함 ;; (*) echo 아님 ;; esac)"
 
 "$AW" wait idle-w --idle 2 >/dev/null 2>&1; rc=$?
 state=$("$AW" list --json | sed -n 's/.*"name":"idle-w","state":"\([a-z]*\)".*/\1/p')
@@ -1405,7 +1455,7 @@ out=$(bw run -n br-claude --no-defaults -- claude -p "작업" 2>&1)
 r=$(bres br-claude)
 check "claude: 맨 끝 프롬프트 앞에 붙고 알림 ('#' 줄은 안 붙음), cmd.orig 에는 붙이기 전 인자" \
   "$(printf '[-p]\n[%s\n\n작업]' "$B")|알림|작업|#없음" \
-  "$(printf '%s\n' "$r" | sed '$d')|$(case "$out" in *"지시문이 붙었습니다"*) echo 알림 ;; esac)|$(tail -1 "$AW_HOME/workers/br-claude/cmd.orig")|$(case "$r" in *"이 줄은 안 붙음"*) echo '#있음' ;; *) echo '#없음' ;; esac)"
+  "$(printf '%s\n' "$r" | sed '$d')|$(case "$out" in (*"지시문이 붙었습니다"*) echo 알림 ;; esac)|$(tail -1 "$AW_HOME/workers/br-claude/cmd.orig")|$(case "$r" in (*"이 줄은 안 붙음"*) echo '#있음' ;; (*) echo '#없음' ;; esac)"
 bw run -n br-agy-eq --no-defaults -- agy --output-format json -p='작업' >/dev/null 2>&1
 bw run -n br-agy-sp --no-defaults -- agy -p '작업' --model m >/dev/null 2>&1
 has_all "agy: -p= 값 앞, -p 다음 값 앞에 붙음" "$(bres br-agy-eq)
@@ -1428,15 +1478,16 @@ bw run -n br-kiro-f --no-defaults -f "$TMPROOT/spec.md" -- kiro-cli chat --outpu
 has_all "kiro-cli: 맨 끝 프롬프트 앞과 -f 로 넣은 표준 입력 앞에 붙음, chat 을 프롬프트로 알지 않음" "$(bres br-kiro | sed '$d')
 ---
 $(bres br-kiro-f)
-none=$(case "$out" in *"지시문이 붙었습니다"*) echo 붙음 ;; *) echo 안붙음 ;; esac)" \
+none=$(case "$out" in (*"지시문이 붙었습니다"*) echo 붙음 ;; (*) echo 안붙음 ;; esac)" \
   "$(printf '[chat]\n[--output-format]\n[stream-json]\n[%s\n\n작업]' "$B")" "$(printf '%s\n\n사양 내용' "$B")" "none=안붙음"
 bw run -n br-off --no-defaults --no-brief -- claude -p "작업" >/dev/null 2>&1
-AW_NO_BRIEF=1 bw run -n br-off2 --no-defaults -- claude -p "작업" >/dev/null 2>&1
+# macOS sh 에서는 함수 앞에 지정한 변수가 남습니다. 한 번만 쓸 값은 서브셸이나 env 로 격리합니다.
+(AW_NO_BRIEF=1 bw run -n br-off2 --no-defaults -- claude -p "작업") >/dev/null 2>&1
 env AW_BRIEF="$IH/없음" PATH="$IH/fakebin:$PATH" "$AW" run -n br-none --no-defaults -- claude -p "작업" >/dev/null 2>&1
 check "--no-brief, AW_NO_BRIEF=1, 지시문 파일이 없으면 안 붙음" "$(printf '[-p]\n[작업]|[-p]\n[작업]|[-p]\n[작업]')" \
   "$(bres br-off | sed '$d')|$(bres br-off2 | sed '$d')|$(bres br-none | sed '$d')"
 out=$(bw run -n br-other -- sh -c 'echo "$1"' sh "작업" 2>&1)
-check "모르는 명령에는 붙이지 않고 인자는 그대로" "안붙음|작업" "$(case "$out" in *"지시문이 붙었습니다"*) echo 붙음 ;; *) echo 안붙음 ;; esac)|$(bres br-other)"
+check "모르는 명령에는 붙이지 않고 인자는 그대로" "안붙음|작업" "$(case "$out" in (*"지시문이 붙었습니다"*) echo 붙음 ;; (*) echo 안붙음 ;; esac)|$(bres br-other)"
 # 이어하기: 새 프롬프트에 한 번만 붙음 (옛 프롬프트와 옛 지시문은 걷어냄)
 bw resume br-claude -- '다음' >/dev/null 2>&1
 out=$(bres br-claude-r1)
@@ -1479,7 +1530,7 @@ us='{"type":"user","message":{"role":"user","content":"예상 소요: 약 5분 �
 until_has 25 "예상 소요   : 약 15분" "$AW" peek eta-text
 has_all "텍스트 출력의 예상 소요를 읽고 경과와 견줌" "$uh" "예상 소요   : 약 15분" "지남)"
 check "claude 말의 범위, agy·kiro-cli 의 조각난 답을 이어 붙여 읽음, 프롬프트(사용자 말)의 예시는 답으로 읽지 않음" "약 10~20분|약 30분|약 25분|없음" \
-  "$("$AW" peek eta-claude | grep -o '약 10~20분' | head -1)|$("$AW" peek eta-agy | grep -o '약 30분' | head -1)|$("$AW" peek eta-kiro | grep -o '약 25분' | head -1)|$(case "$("$AW" peek eta-user)" in *"예상 소요   :"*) echo 있음 ;; *) echo 없음 ;; esac)"
+  "$("$AW" peek eta-claude | grep -o '약 10~20분' | head -1)|$("$AW" peek eta-agy | grep -o '약 30분' | head -1)|$("$AW" peek eta-kiro | grep -o '약 25분' | head -1)|$(case "$("$AW" peek eta-user)" in (*"예상 소요   :"*) echo 있음 ;; (*) echo 없음 ;; esac)"
 # 시작 시각을 3분 전으로 돌려 예상(1분)을 넘긴 것처럼
 m="$AW_HOME/workers/eta-over/meta"
 sed "s/^started=.*/started=$(( $(date +%s) - 180 ))/" "$m" > "$m.new" && mv "$m.new" "$m"
@@ -1564,6 +1615,7 @@ if command -v python3 >/dev/null 2>&1; then
   awp pick --dry-run -- "$long" >/dev/null 2>&1
   n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1], encoding="utf-8"))["state"]["task"].encode()))' "$PK/stub/body" 2>/dev/null)
   if [ -n "$n" ] && [ "$n" -le 12000 ]; then ok "긴 작업은 앞 12KB 만, 글자가 깨지지 않게 ($n 바이트)"; else ng "긴 작업 자르기 ($n)"; fi
+else skip 1 "python3 가 없어 긴 작업의 JSON 길이를 잴 수 없음"
 fi
 out=$(awp pick --dry-run --no-say --no-brief -- 작업 2>&1); code=$?
 has_all "pick 이 --no-say 를 받아 aw run 으로 넘김" "$out
@@ -2063,7 +2115,7 @@ awf() { env -u AW_CLAUDE_PROFILE -u CLAUDE_CONFIG_DIR PATH="$PF/bin:/usr/bin:/bi
 cfg() { awf "$AW" wait "$1" >/dev/null 2>&1; awf "$AW" result "$1" | sed -n 's/^CFG=//p'; }
 out=$(awf env AW_CLAUDE_PROFILE=work "$AW" run -n pf1 -- claude -p x 2>&1)
 check "AW_CLAUDE_PROFILE: claude 워커가 그 프로필로, 어디서 온 프로필인지 알림, meta 에 프로필" "$PF/root/work|알림|work" \
-  "$(cfg pf1)|$(case "$out" in *"claude 계정: work — AW_CLAUDE_PROFILE 에서"*) echo 알림 ;; esac)|$(sed -n 's/^profile=//p' "$AW_HOME/workers/pf1/meta")"
+  "$(cfg pf1)|$(case "$out" in (*"claude 계정: work — AW_CLAUDE_PROFILE 에서"*) echo 알림 ;; esac)|$(sed -n 's/^profile=//p' "$AW_HOME/workers/pf1/meta")"
 awf env AW_CLAUDE_PROFILE=work "$AW" run -n pf2 --profile acct -- claude -p x >/dev/null 2>&1
 check "--profile 이 AW_CLAUDE_PROFILE 보다 먼저" "$PF/root/acct" "$(cfg pf2)"
 out=$(awf env CLAUDE_CONFIG_DIR="$PF/root/acct" "$AW" run -n pf3 -- claude -p x 2>&1)
@@ -2372,6 +2424,7 @@ has_all "후보 --json: 모델·지금 기본값·같은지, 문맥, codex 창�
 if command -v python3 >/dev/null 2>&1; then
   printf '%s' "$js" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d) == 5, len(d)' 2>/dev/null \
     && ok "후보 --json 은 올바른 JSON (후보 5개)" || ng "후보 --json 이 JSON 이 아니거나 개수가 다름"
+else skip 1 "python3 가 없어 후보 JSON 검사를 할 수 없음"
 fi
 check "후보가 없으면 그렇게 알림" "이어할 워커가 없습니다 (세션 ID 가 남은 끝난 워커가 없음, gemini)." "$(awl resume --list --agent gemini 2>&1)"
 awl stop l-busy >/dev/null 2>&1
@@ -2394,7 +2447,7 @@ cat > "$PH/bin/claude" <<'FAKE'
 #!/bin/sh
 cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 if [ "$1 $2" = "auth status" ]; then
-  if [ -s "$cfg/.credentials.json" ]; then printf '{"loggedIn":true,"email":"%s@x.com","orgName":"Org","subscriptionType":"max"}\n' "$(basename "$cfg")"; exit 0; fi
+  if [ -s "$cfg/.credentials.json" ] || [ "${STUB_KEYCHAIN:-}" = "$cfg" ]; then printf '{"loggedIn":true,"email":"%s@x.com","orgName":"Org","subscriptionType":"max"}\n' "$(basename "$cfg")"; exit 0; fi
   printf '{"loggedIn":false}\n'; exit 1
 fi
 [ "$1 $2" = "auth login" ] && { printf '{}\n' > "$cfg/.credentials.json"; exit 0; }
@@ -2457,6 +2510,7 @@ has "--json: codex work 로그인됨" "$js" '"agent":"codex","name":"work","dir"
 if command -v python3 >/dev/null 2>&1; then
   printf '%s' "$js" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert len(d) == 4, d' 2>/dev/null \
     && ok "--json 은 올바른 JSON (계정 4개)" || ng "--json 이 JSON 이 아니거나 개수가 다름: $js"
+else skip 1 "python3 가 없어 계정 JSON 검사를 할 수 없음"
 fi
 
 # 워커를 그 계정으로 (codex 는 CODEX_HOME)
@@ -2591,6 +2645,17 @@ awq "$AW" profile use claude pool >/dev/null 2>&1
 out=$(awq "$AW" run -n p5 -- claude -p --output-format json 일 2>&1); rc=$?
 has_all "풀에 로그인된 계정이 없으면 풀을 알리고 거절 (코드 1)" "$out
 rc=$rc" "풀: sub" "rc=1"
+# Linux 에서도 파일이 없는 macOS 계정의 로그인 여부를 두 경우 모두 검사합니다.
+mkdir -p "$PH/mac"
+printf '#!/bin/sh\necho Darwin\n' > "$PH/mac/uname"; chmod +x "$PH/mac/uname"
+mac_pool() { awq env PATH="$PH/mac:$PH/bin:/usr/bin:/bin" STUB_KEYCHAIN="$1" "$AW" run -n p-keychain -- claude -p --output-format json 일; }
+out=$(mac_pool '' 2>&1); rc=$?
+has_all "macOS 에서 키체인에도 로그인하지 않은 계정은 풀에서 제외" "$out
+rc=$rc" "풀: sub" "rc=1"
+out=$(mac_pool "$PH/.claude-profiles/sub" 2>&1); rc=$?
+has_all "macOS 에서 키체인에만 로그인한 계정도 풀에서 고름" "$out
+rc=$rc" "계정 풀에서 고름: sub" "rc=0"
+awq "$AW" wait p-keychain >/dev/null 2>&1
 printf '{}\n' > "$PH/.claude-profiles/sub/.credentials.json"
 awq "$AW" profile pool claude --clear >/dev/null 2>&1; awq "$AW" profile use claude --clear >/dev/null 2>&1
 check "--clear 로 둘 다 지움" "" "$(grep -v '^#' "$PH/profiles")"
@@ -2692,21 +2757,21 @@ has_all "로그인 안 됐으면 로그인 방법을 알리고 예전 사용량�
 has "읽지 못하면 그렇게 알림" "$(STUB_AGY_GARBLED=1 awy "$AW" profile agy 2>&1)" "사용량을 읽지 못함"
 
 # 한도에 걸려 끝난 워커: 오류 출력의 AGY_ERROR(RESOURCE_EXHAUSTED, 429)로 알아채고 그 자리에서 사용량을 물어 알림
-STUB_AGY_FAIL=quota awy "$AW" run -n gq -- agy --output-format stream-json -p=일 >/dev/null 2>&1
+awy env STUB_AGY_FAIL=quota "$AW" run -n gq -- agy --output-format stream-json -p=일 >/dev/null 2>&1
 out=$(STUB_AGY_REM5=0 awy "$AW" wait gq 2>&1); rc=$?
 has_all "한도로 끝난 워커는 실패 (1), 한도에 걸렸다고 그 자리에서 물은 사용량(다 쓴 창과 남은 시간)과 풀린 뒤 잇는 법을 알림" "$out
 rc=$rc" "rc=1" "한도: agy 가 한도에 걸린 것 같습니다" "지금 사용량: Gemini 5시간 100%(" "aw resume gq -- '이어서 해줘'"
 has "aw status 에도" "$(STUB_AGY_REM5=0 awy "$AW" status gq 2>&1)" "한도: agy 가 한도에 걸린 것 같습니다"
 # 사용량을 묻다 실패해도(네트워크 등, agy 가 0 이 아닌 코드) aw wait 이 도중에 끝나지 않고 끝까지 알립니다.
-STUB_AGY_FAIL=quota awy "$AW" run -n gq2 -- agy --output-format stream-json -p=일 >/dev/null 2>&1
+awy env STUB_AGY_FAIL=quota "$AW" run -n gq2 -- agy --output-format stream-json -p=일 >/dev/null 2>&1
 fin_in "$PH/awhome-agy" gq2; rm -f "$PH/awhome-agy/usage/agy"
 out=$(STUB_AGY_USAGE_FAIL=1 awy "$AW" wait gq2 2>&1); rc=$?
 has_all "사용량을 못 물어도 aw wait 은 워커의 코드대로 (1) 잇는 법까지 알림" "$out
 rc=$rc" "rc=1" "aw resume gq2 -- '이어서 해줘'"
 has "사용량을 못 물어도 aw profile agy 가 끝까지" "$(STUB_AGY_USAGE_FAIL=1 awy "$AW" profile agy 2>&1)" "사용량을 읽지 못함"
-STUB_AGY_FAIL=capacity awy "$AW" run -n gc -- agy --output-format stream-json -p=일 >/dev/null 2>&1
+awy env STUB_AGY_FAIL=capacity "$AW" run -n gc -- agy --output-format stream-json -p=일 >/dev/null 2>&1
 hasnt "서버 용량 부족(MODEL_CAPACITY_EXHAUSTED)은 계정 한도가 아님" "$(awy "$AW" wait gc 2>&1)" "한도:"
-STUB_AGY_FAIL=other awy "$AW" run -n go -- agy --output-format stream-json -p=일 >/dev/null 2>&1
+awy env STUB_AGY_FAIL=other "$AW" run -n go -- agy --output-format stream-json -p=일 >/dev/null 2>&1
 hasnt "작업 내용 속 낱말(RESOURCE_EXHAUSTED)로는 알리지 않음" "$(awy "$AW" wait go 2>&1)" "한도:"
 awy "$AW" run -n gs -- agy --output-format stream-json -p=일 >/dev/null 2>&1
 hasnt "성공한 워커는 알리지 않음" "$(awy "$AW" wait gs 2>&1)" "한도:"
@@ -3026,12 +3091,12 @@ has "터미널이 아니면 로그인하지 않고 알림" "$(awg "$AW" profile 
 st=$(date +%s); out=$(awg "$AW" profile agy 2>&1); el=$(( $(date +%s) - st ))
 has_all "기본 계정은 로그인 파일의 이메일, 로그인 안 된 계정은 로그인 안내" "$out" "me@example.com" "로그인: aw profile login agy b"
 if [ "$el" -lt 15 ]; then ok "로그인 안 된 계정의 /usage 를 60초 기다리지 않음 (${el}초)"; else ng "목록이 ${el}초 걸림"; fi
-if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>&1; then
-  out=$(printf 'b@example.com\n' | script -qec "env HOME='$YH' AW_HOME='$YH/aw' AW_PROFILES='$YH/profiles' AW_DEFAULTS='$YH/defaults' FAKE_AGY_ARGS='$YA' PATH='$YB:/usr/bin:/bin' '$AW' profile login agy b" /dev/null 2>&1 | tr -d '\r')
+if [ -n "$tty_kind" ]; then
+  out=$(printf 'b@example.com\n' | in_tty "env HOME='$YH' AW_HOME='$YH/aw' AW_PROFILES='$YH/profiles' AW_DEFAULTS='$YH/defaults' FAKE_AGY_ARGS='$YA' PATH='$YB:/usr/bin:/bin' '$AW' profile login agy b" 2>&1 | tr -d '\r')
   has "로그인: agy acp --gemini-dir <폴더> --login 뒤 사용량으로 확인" "$out" "로그인됨: agy b — b@example.com"
   has "agy acp --login 에 계정 폴더" "$(cat "$YA")" "acp --gemini-dir $YP/b --login"
 else
-  printf '{"id_token_email":"b@example.com"}' > "$YP/b/antigravity-cli/antigravity-oauth-token"; ok "(script 가 없어 로그인 파일을 직접 만듦)"; ok "(건너뜀)"
+  printf '{"id_token_email":"b@example.com"}' > "$YP/b/antigravity-cli/antigravity-oauth-token"; skip 2 "script 로 가상 터미널을 열 수 없어 agy 로그인 생략"
 fi
 # 로그인 안 된 기본 계정도 /usage 의 "Authentication required" 를 보면 바로 끊음
 mv "$YH/.gemini/antigravity-cli/antigravity-oauth-token" "$YH/tok.bak"
@@ -3049,7 +3114,7 @@ check "meta 에 계정" b "$(sed -n 's/^profile=//p' "$YH/aw/workers/y1/meta")"
 hasnt "기록(args.orig)에는 폴더를 넣지 않음" "$(cat "$YH/aw/workers/y1/args.orig")" "gemini_dir"
 awg "$AW" run -n y0 -d "$TMPROOT" -- agy --output-format json -p=일 >/dev/null 2>&1; awg "$AW" wait y0 >/dev/null 2>&1
 check "--profile 이 없으면 폴더를 넣지 않음" "--output-format json -p=일" "$(tail -1 "$YA")"
-AW_AGY_PROFILE=b awg "$AW" run -n y2 -d "$TMPROOT" -- agy --output-format json -p=일 >/dev/null 2>&1; awg "$AW" wait y2 >/dev/null 2>&1
+awg env AW_AGY_PROFILE=b "$AW" run -n y2 -d "$TMPROOT" -- agy --output-format json -p=일 >/dev/null 2>&1; awg "$AW" wait y2 >/dev/null 2>&1
 check "AW_AGY_PROFILE" "from b" "$(awg "$AW" result y2 --field response)"
 has "명령에 폴더를 이미 줬으면 그대로" "$(awg "$AW" run -n y3 --profile b -d "$TMPROOT" -- agy --gemini_dir /x -p=일 2>&1)" "넣지 않습니다"
 awg "$AW" wait y3 >/dev/null 2>&1
@@ -3152,23 +3217,23 @@ check "그 계정의 워커는 저장한 토큰으로" "$GOOD" "$(seen tk1)"
 has "저장한 긴 토큰으로 돈다고 알림" "$out" "저장한 긴 토큰으로"
 check "meta 에는 auth=token 만" token "$(sed -n 's/^auth=//p' "$AW_HOME/workers/tk1/meta")"
 if grep -rq "$GOOD" "$AW_HOME/workers/tk1"; then ng "워커 기록에 토큰이 남음"; else ok "워커 기록(launch.sh, meta, 명령)에 토큰이 없음"; fi
-CLAUDE_CODE_OAUTH_TOKEN=$SHELLTOK awt "$AW" run -n tk2 --profile tw -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk2 >/dev/null 2>&1
+awt env CLAUDE_CODE_OAUTH_TOKEN="$SHELLTOK" "$AW" run -n tk2 --profile tw -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk2 >/dev/null 2>&1
 check "셸의 토큰보다 그 계정에 넣은 것이 먼저" "$GOOD" "$(seen tk2)"
 out=$(CLAUDE_CODE_OAUTH_TOKEN=$SHELLTOK awt "$AW" run -n tk3 --profile tz -- claude -p --output-format json 일 2>&1); awt "$AW" wait tk3 >/dev/null 2>&1
 check "토큰을 안 넣은 계정이면 셸의 토큰을 지움 (그 계정의 로그인으로)" "없음" "$(seen tk3)"
 has "셸의 토큰을 넘기지 않는다고 알림" "$out" "넘기지 않습니다"
-CLAUDE_CODE_OAUTH_TOKEN=$SHELLTOK awt "$AW" run -n tk4 -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk4 >/dev/null 2>&1
+awt env CLAUDE_CODE_OAUTH_TOKEN="$SHELLTOK" "$AW" run -n tk4 -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk4 >/dev/null 2>&1
 check "기본 계정에 넣은 토큰이 없으면 셸의 토큰을 그대로" "$SHELLTOK" "$(seen tk4)"
 awt "$AW" run -n tk5 --profile tw --no-token -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk5 >/dev/null 2>&1
 check "--no-token 이면 로그인으로" "없음" "$(seen tk5)"
-AW_NO_TOKEN=1 awt "$AW" run -n tk6 --profile tw -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk6 >/dev/null 2>&1
+awt env AW_NO_TOKEN=1 "$AW" run -n tk6 --profile tw -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk6 >/dev/null 2>&1
 check "AW_NO_TOKEN=1" "없음" "$(seen tk6)"
 awt "$AW" run -n tk7 --profile tw -e ANTHROPIC_BASE_URL=http://127.0.0.1:9 -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk7 >/dev/null 2>&1
 check "ANTHROPIC_BASE_URL 이 있으면 넣지 않음" "없음" "$(seen tk7)"
 awt "$AW" run -n tk8 --profile tw -e CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-EXPLICIT -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk8 >/dev/null 2>&1
 check "-e 로 직접 준 토큰은 그대로" "sk-ant-oat01-EXPLICIT" "$(seen tk8)"
 mkdir -p "$CLAUDE_PROFILE_ROOT/gwx"; : > "$CLAUDE_PROFILE_ROOT/gwx/.aw-gateway"
-CLAUDE_CODE_OAUTH_TOKEN=$SHELLTOK awt "$AW" run -n tk9 --profile gwx -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk9 >/dev/null 2>&1
+awt env CLAUDE_CODE_OAUTH_TOKEN="$SHELLTOK" "$AW" run -n tk9 --profile gwx -- claude -p --output-format json 일 >/dev/null 2>&1; awt "$AW" wait tk9 >/dev/null 2>&1
 check "게이트웨이 프로필에는 셸의 토큰도 넘기지 않음" "없음" "$(seen tk9)"
 has "게이트웨이 프로필에는 토큰을 넣지 않음" "$(printf '%s\n' "$GOOD" | awt "$AW" profile token claude gwx 2>&1)" "게이트웨이"
 rm -rf "$CLAUDE_PROFILE_ROOT/gwx"
@@ -3188,7 +3253,7 @@ has "aw status 에도" "$(awt "$AW" status tkb 2>&1)" "긴 토큰이 거절된"
 hasnt "토큰 없이 돈 워커의 실패에는 알리지 않음" "$(awt "$AW" wait tk5 2>&1)" "긴 토큰"
 
 # 계정의 로그인을 물을 때는 셸의 토큰을 지우고 물음 (그 폴더의 로그인을 보려고)
-CLAUDE_CODE_OAUTH_TOKEN=$SHELLTOK awt "$AW" profile claude >/dev/null 2>&1
+awt env CLAUDE_CODE_OAUTH_TOKEN="$SHELLTOK" "$AW" profile claude >/dev/null 2>&1
 check "auth status 에 셸의 토큰을 넘기지 않음" "없음" "$(cat "$TKS/auth-status" 2>/dev/null)"
 
 out=$(awt "$AW" profile token claude tz --clear 2>&1)
@@ -3220,6 +3285,7 @@ if command -v python3 >/dev/null 2>&1; then
   check "--name 글롭" "j-fail j-ok" "$(awj "$AW" list --json --name 'j-[fo]*' | python3 -c 'import json,sys; print(" ".join(x["name"] for x in json.load(sys.stdin)))')"
   check "--limit 1 은 가장 최근 것" "j-run" "$(awj "$AW" list --json --limit 1 | python3 -c 'import json,sys; print(" ".join(x["name"] for x in json.load(sys.stdin)))')"
   check "맞는 게 없으면 빈 배열" "0" "$(awj "$AW" list --json --agent nope | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+else skip 10 "python3 가 없어 상태와 목록 JSON 검사를 할 수 없음"
 fi
 awj "$AW" status no-such --json >/dev/null 2>&1; check "없는 워커는 코드 4 (status)" 4 "$?"
 awj "$AW" result no-such >/dev/null 2>&1; check "없는 워커는 코드 4 (result)" 4 "$?"
@@ -3237,6 +3303,7 @@ if command -v python3 >/dev/null 2>&1; then
   fin=$(cat "$JH/workers/j-lim/finished")
   check "resets_at = 끝난 시각 + 2시간 (±2초)" ok "$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if abs(d["resets_at"] - ('"$fin"' + 7200)) <= 2 else d["resets_at"])')"
   check "한 번 본 결과는 meta 에 적어 둠" 1 "$(sed -n 's/^limit_checked=//p' "$JH/workers/j-lim/meta" | head -1)"
+else skip 3 "python3 가 없어 한도 JSON 검사를 할 수 없음"
 fi
 awj "$AW" stop j-run >/dev/null 2>&1
 awj "$AW" clean --all >/dev/null 2>&1
@@ -3311,6 +3378,7 @@ check "앞 워커(agy)는 다시 부르지 않고, 새 워커는 새 세션 (res
 has_all "인계 메모: 원래 작업, 브랜치, 커밋 안 된 변경" "$(cat "$HL.stdin")" "이어받습니다" "README 를 고쳐 줘" "브랜치: feat/ho" "?? b.txt"
 if command -v python3 >/dev/null 2>&1; then
   check "JSON: 넘긴 관계와 worktree 주인" "ho2 | ho1 feat/ho" "$(awh "$AW" status ho1 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_to"], end=" | ")'; awh "$AW" status ho2 --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["handed_from"], d["branch"])')"
+else skip 1 "python3 가 없어 인계 JSON 검사를 할 수 없음"
 fi
 has "한 번 넘긴 워커는 다시 넘기지 않고 지금 일을 가진 워커를 알려 줌" "$(awh "$AW" handoff ho1 2>&1)" "지금 ho2 가 가지고 있습니다"
 awh "$AW" rm ho1 >/dev/null 2>&1
@@ -3516,8 +3584,8 @@ awx() {
   env PATH="$XB:$PATH" CODEX_PROFILE_ROOT="$XP" FAKE_APP_LOG="$XB" "$AW" "$@"
 }
 for name in live-ok live-denied live-full; do
-  if [ "$name" = live-full ] && [ ! -c /dev/full ]; then continue; fi
-  if [ "$name" = live-denied ] && [ "$(id -u)" = 0 ]; then continue; fi
+  if [ "$name" = live-full ] && [ ! -c /dev/full ]; then skip 2 "/dev/full 이 없어 디스크가 찬 경우를 재현할 수 없음"; continue; fi
+  if [ "$name" = live-denied ] && [ "$(id -u)" = 0 ]; then skip 2 "root 는 live 파일의 쓰기 제한을 받지 않음"; continue; fi
   awx run --app-server -n "$name" -d "$XD" -- codex exec --json test >/dev/null 2>&1
   fin "$name"
   [ "$name" != live-ok ] || continue
@@ -3576,8 +3644,8 @@ has_each "재개와 갈래는 app-server, 명시적으로 끄면 exec resume" \
   "$(awx status app-hold-f1 --json)" '"session":"app-app-hold-f1"' "$(cat "$XB/app-exec-resume.launch")" 'resume app-app-hold'
 
 awx run -n app-default -d "$XD" -- codex exec --json test >/dev/null 2>&1
-AW_APP_SERVER=1 awx run -n app-env -d "$XD" -- codex exec --json test >/dev/null 2>&1
-AW_APP_SERVER=1 awx run --no-app-server -n app-off -d "$XD" -- codex exec --json test >/dev/null 2>&1
+(AW_APP_SERVER=1 awx run -n app-env -d "$XD" -- codex exec --json test) >/dev/null 2>&1
+(AW_APP_SERVER=1 awx run --no-app-server -n app-off -d "$XD" -- codex exec --json test) >/dev/null 2>&1
 x_exp=$(awx run --app-server -n app-unsupported -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
 x_env=$(AW_APP_SERVER=1 awx run -n app-quiet -d "$XD" -- codex exec --json --output-last-message dummy test 2>&1)
 fin app-default app-env app-off app-unsupported app-quiet
@@ -3589,7 +3657,7 @@ has_each "기본과 끄기는 exec, 환경변수는 켜기, 지원하지 않는 
   "$(cat "$XB/app-quiet.launch")" '|exec --json --output-last-message' "$x_env" '!--app-server:'
 
 printf 'codex Codex.\n  reject-model@high Model.\n' > "$TMPROOT/app-pick"
-AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick -d "$XD" -- SUMMARY >/dev/null 2>&1
+(AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick -d "$XD" -- SUMMARY) >/dev/null 2>&1
 fin app-pick
 xd="$AW_HOME/workers/app-pick"
 has_each "aw pick 폴백도 app-server, 성공한 세션과 끝난 턴의 답을 기록" \
@@ -3597,7 +3665,7 @@ has_each "aw pick 폴백도 app-server, 성공한 세션과 끝난 턴의 답을
   "$(awx status app-pick --json)" '"session":"app-app-pick"' \
   "$(awx result app-pick --field text)" '완료 알림의 답' "$(cat "$xd/meta")" 'pick_fallback=1'
 
-AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-queued -d "$XD" -- SUMMARY >/dev/null 2>&1
+(AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-queued -d "$XD" -- SUMMARY) >/dev/null 2>&1
 xd="$AW_HOME/workers/app-pick-queued"
 waitfor 40 test -f "$XB/app-pick-queued.ready"
 out=$(awx say app-pick-queued -- KEEP-QUEUED 2>&1); rc=$?
@@ -3618,7 +3686,7 @@ has_each "모델이 거절돼도 접수한 메시지와 잠금 안의 메시지�
 
 # 모델 옵션을 뺀 재시도에만 기본 옵션 묶음이 붙습니다. 이 묶음은 app-server 로 옮길 수 없습니다.
 printf 'codex --model default-model --output-last-message unused\n' > "$TMPROOT/app-exec-defaults"
-AW_DEFAULTS="$TMPROOT/app-exec-defaults" AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-exec -d "$XD" -- SUMMARY >/dev/null 2>&1
+(AW_DEFAULTS="$TMPROOT/app-exec-defaults" AW_PICK="$TMPROOT/app-pick" awx pick --app-server -n app-pick-exec -d "$XD" -- SUMMARY) >/dev/null 2>&1
 xd="$AW_HOME/workers/app-pick-exec"
 waitfor 40 test -f "$XB/app-pick-exec.ready"
 awx say app-pick-exec -- KEEP-ON-FAIL > "$XB/pick-exec.say" 2>&1
@@ -3683,7 +3751,7 @@ xh="$TMPROOT/app-codex-home"
 mkdir -p "$xh/sessions"
 printf '%s\n' '{"payload":{"rate_limits":{"primary":{"used_percent":100,"window_minutes":300,"resets_at":1900000000}}}}' \
   > "$xh/sessions/rollout-app-app-STALE.jsonl"
-CODEX_HOME="$xh" awx run --app-server -n app-STALE -d "$XD" -- codex exec --json STALE >/dev/null 2>&1
+(CODEX_HOME="$xh" awx run --app-server -n app-STALE -d "$XD" -- codex exec --json STALE) >/dev/null 2>&1
 xd="$AW_HOME/workers/app-STALE"
 waitfor 40 grep -qs '1900000000' "$xd/app.rates"; rate_rc=$?
 : > "$XB/app-STALE.go"
@@ -3951,6 +4019,7 @@ if command -v perl >/dev/null 2>&1; then
   : > "$fd/reap"; wait "$fp"
   check "회수되지 않은 run.sh는 종료 기록을 계속 기다리지 않음" \
     'fl-zombie: lost (종료 코드 없음)|1' "$(cat "$FH/zombie")|$rc"
+else skip 1 "perl 이 없어 회수되지 않은 프로세스를 재현할 수 없음"
 fi
 
 head_ "40. aw wait --follow, 기다리면서 진행 보기"
@@ -4017,7 +4086,7 @@ for sig in TERM HUP INT; do
   esac
   if [ "$sig" = INT ]; then
     # 비대화형 셸은 & 로 띄우는 명령의 INT 를 무시합니다. 터미널처럼 기본값으로 되돌립니다.
-    command -v perl >/dev/null 2>&1 || continue
+    command -v perl >/dev/null 2>&1 || { skip 1 "perl 이 없어 INT 신호를 기본값으로 되돌릴 수 없음"; continue; }
     perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$AW" wait wf-live --follow --timeout 10 > "$FH/wait-$sig" 2>&1 &
   else
     "$AW" wait wf-live --follow --timeout 10 > "$FH/wait-$sig" 2>&1 &
@@ -4314,5 +4383,5 @@ for agent in codex sh; do
   check "$agent 보기 셸 강제 종료와 무관하게 시간 초과로 종료" "첫줄|2" "$first|$rc"
 done
 
-printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
+printf '\n통과 %d / 실패 %d / 건너뜀 %d\n' "$PASS" "$FAIL" "$SKIP"
 [ "$FAIL" -eq 0 ]

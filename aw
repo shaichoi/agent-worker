@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.33.0
+AW_VERSION=0.33.1
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -2195,6 +2195,11 @@ profile_pool_pick() { # <에이전트> [agy 의 묶음: gemini|claude] [agy 에�
     [ "$pa_n" = default ] || [ -d "$(prof_dir "$1" "$pa_n")" ] || continue
     pa_cr=0; prof_cred "$1" "$pa_n" || pa_cr=$?
     [ "$pa_cr" -eq 1 ] && continue
+    # macOS 에서는 파일이 없어도 키체인에 로그인했을 수 있습니다.
+    # 빠른 검사로 모를 때만 그 계정의 claude auth status 로 확인합니다.
+    if [ "$pa_cr" -eq 2 ]; then
+      prof_account "$1" "$pa_n" >/dev/null || continue
+    fi
     pa_row=$(printf '%s\n' "$pa_scan" | awk -F '\t' -v n="$pa_n" '$1 == n { print; exit }')
     if [ -n "$pa_row" ]; then
       pa_s=$(printf '%s' "$pa_row" | cut -f2); pa_sum=$(printf '%s' "$pa_row" | cut -f3)

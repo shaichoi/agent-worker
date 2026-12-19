@@ -17,6 +17,14 @@ refactor           running  -     42s      claude -p --output-format stream-json
 $ aw wait refactor && aw result refactor --field result
 ```
 
+## 0.33.1에서 바뀐 점
+
+- macOS에서 `--profile pool`이 로그인하지 않은 Claude 계정을 고르던 문제를 고쳤습니다.
+  계정 폴더에 자격 증명 파일이 없으면 `claude auth status`로 로그인 여부를 확인합니다.
+  키체인으로 로그인한 계정은 계속 후보에 포함됩니다.
+- macOS 기본 셸인 `/bin/sh`(bash 3.2)에서도 전체 시험을 실행할 수 있습니다.
+  실행할 수 없는 시험은 이유와 개수를 표시합니다.
+
 ## 빠른 시작
 
 도구 안에 필요한 내용이 다 들어 있습니다. README 없이 `aw help` 만 봐도 쓸 수 있고,
