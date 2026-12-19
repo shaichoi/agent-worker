@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.31.0
+AW_VERSION=0.31.1
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -112,8 +112,8 @@ claude/codex/kiro-cli 는 프롬프트를 맨 끝 인자로 둬야 이어할 때
 aw peek / aw logs -f 로 보이고, 끝난 뒤 --field 는 json 과 똑같이 됩니다.
 
 모델을 안 고르면 기본 옵션(aw defaults)이 claude 에 claude-opus-5-5 와 --effort xhigh, codex 에 gpt-6.2-sol(high),
-agy 에 gemini-4-hydrogen(high), devin 에 swe-2-max, kiro-cli 에 claude-opus-5.5 를 붙입니다.
-사용량이 빠듯하면 수준보다 모델을 낮춥니다 (claude Opus→Sonnet, codex Astra→Sol→Luna, agy Neon→Hydrogen).
+agy 에 gemini-helium(high), devin 에 swe-2-max, kiro-cli 에 claude-opus-5.5 를 붙입니다.
+사용량이 빠듯하면 수준보다 모델을 낮춥니다 (claude Opus→Sonnet, codex Astra→Sol→Luna, agy Neon→Helium).
 바꾸려면 aw defaults set <명령> --model ...   (그 CLI 의 목록에 없는 모델이면 빼고 CLI 기본으로: aw models)
 
 명령은 늘 그 CLI 의 -p 모양으로 적습니다. agy·devin 은 aw 가 기본으로 ACP(agy acp, devin acp)로 옮겨 띄웁니다
@@ -145,8 +145,8 @@ agy — Antigravity CLI (Gemini)
   주의: -p 는 바로 다음 토큰을 프롬프트로 먹습니다.
         -p='작업' 형태로 붙이면 플래그 순서와 무관합니다.
         -p 와 stdin 을 같이 주면 -p 가 이기고 stdin 은 무시됩니다.
-        --model gemini-4-hydrogen 처럼 수준을 뺀 이름은 --effort 가 있어야 합니다 (low, medium, high, xhigh).
-        gemini-4-hydrogen-high 에 --effort low 를 같이 주면 부딪쳐 실패합니다.
+        --model gemini-helium 처럼 수준을 뺀 이름에는 --effort 로 수준을 줍니다 (low, medium, high, xhigh).
+        gemini-helium-high 에 --effort low 를 같이 주면 부딪쳐 실패합니다.
   모델 목록: agy models
   계정 분리: aw run --profile b -- agy --output-format stream-json -p='작업'   (agy 명령에 --gemini_dir
             ~/.gemini-profiles/b 를 넣음, ACP 는 --gemini-dir). 늘: export AW_AGY_PROFILE=b.
@@ -2376,10 +2376,11 @@ claude --effort xhigh
 # 실측 2026-12 (작업 5종 × 2번): 6.1-sol·6.2-sol 모두 만점, 속도 비슷, 6.2 가 토큰을 1.5~2배.
 codex --model gpt-6.2-sol
 codex -c model_reasoning_effort=high
-# agy 는 Gemini 4 Hydrogen 을 high 로 둡니다. 수준을 뗀 이름은 --effort(low, medium, high, xhigh)가 있어야 해서
-# 한 줄로 둡니다. 실측 2026-12 (작업 5종 × 2번): Hydrogen·Neon(high) 모두 만점, Hydrogen 이 약 2배 빠르고
-# Gemini 사용량을 절반쯤 씀. 판단이 무거운 일은 --model gemini-4-neon --effort high 로 올립니다.
-agy --model gemini-4-hydrogen --effort high
+# agy 는 Gemini Helium 을 high 로 둡니다. 수준이 붙은 이름에 --effort 로 다른 수준을 주면 부딪쳐 실패합니다.
+# 그래서 수준을 뗀 이름과 --effort 를 한 줄로 둡니다. 판단이 무거운 일은 --model gemini-4-neon --effort high 로 올립니다.
+# 2026-12 에 작업 5종을 2번씩 실측했을 때 Hydrogen 과 Neon 은 high 에서 모두 만점이었습니다.
+# Hydrogen 이 Neon 보다 약 2배 빨랐고 Gemini 사용량은 절반쯤이었습니다.
+agy --model gemini-helium --effort high
 # devin 의 SWE-2 는 swe-2-medium, swe-2-high, swe-2-max 가 있습니다 (swe-2 만 주면 high).
 devin --model swe-2-max
 kiro-cli --model claude-opus-5.5
@@ -2477,7 +2478,7 @@ defaults_init() { # [--force]
   recommended_defaults > "$AW_DEFAULTS" || return 1
   say "기본 옵션을 켰습니다: $AW_DEFAULTS"
   say "  이제 워커가 에이전트의 승인 절차를 건너뜁니다."
-  say "  모델을 안 고르면 claude 는 claude-opus-5-5@xhigh, codex 는 gpt-6.2-sol@high, agy 는 gemini-4-hydrogen@high,"
+  say "  모델을 안 고르면 claude 는 claude-opus-5-5@xhigh, codex 는 gpt-6.2-sol@high, agy 는 gemini-helium@high,"
   say "  devin 은 swe-2-max, kiro-cli 는 claude-opus-5.5 로 돕니다."
   say "  끄려면 그 파일을 지우거나 해당 줄을 주석 처리하세요."
   return 0
@@ -2492,7 +2493,7 @@ defaults_usage() {
   aw defaults set <명령> <옵션...>    옵션이 겹치는 줄을 이 줄로 바꿈 (없으면 넣음)
                                      예) aw defaults set agy --model gemini-4-neon-high
                                      한 줄이 통째로 바뀌니 수준만 바꿀 때도 모델을 같이 적음
-                                         aw defaults set agy --model gemini-4-hydrogen --effort xhigh
+                                         aw defaults set agy --model gemini-helium --effort xhigh
   aw defaults unset <명령> [옵션...]  그 옵션이 든 줄을 뺌 (옵션을 빼면 그 명령의 줄 전부)
   명령 자리에 claude@work 처럼 계정을 붙이면 그 계정의 워커에만 먼저 붙는 줄입니다 (aw profile set 이 씀)
   aw defaults --init [--force]       권장값으로 켜기 (있으면 그대로 두고, --force 면 되돌림)
@@ -2691,7 +2692,7 @@ models_discover() { # <에이전트>
         | sed 's/.*"\([^"]*\)"$/\1/' | awk -v d="$md_d" '{ print ($0 == d ? "* " : "") $0 }') ;;
     agy)
       command -v agy >/dev/null 2>&1 || return 1
-      # 'gemini-4-hydrogen-high<TAB>Gemini 4 Hydrogen (High)'
+      # 'gemini-helium-high<TAB>Gemini Helium (High)'
       md_o=$(agy models </dev/null 2>/dev/null | LC_ALL=C awk -F '\t' 'NF >= 2 && $1 ~ /^[A-Za-z0-9]/ { print $1 }') ;;
     devin)
       command -v devin >/dev/null 2>&1 || return 1
@@ -2730,7 +2731,7 @@ models_list() { # <에이전트>  → 알고 있는 목록 (codex 는 파일에�
   cat "$(models_file "$1")"
 }
 
-# 목록에 그 모델이 있나. agy 는 수준을 뗀 이름(gemini-4-hydrogen, --effort 와 함께)도 받습니다.
+# 목록에 그 모델이 있나. agy 는 수준을 뗀 이름(gemini-helium, --effort 와 함께)도 받습니다.
 models_has() { # <에이전트> <모델> <목록>
   printf '%s\n' "$3" | sed 's/^\* //' | LC_ALL=C awk -v a="$1" -v m="$2" '
     $0 == m { f = 1 }
@@ -6479,9 +6480,9 @@ codex OpenAI Codex CLI (GPT-6). For reviewing and critiquing existing material w
   gpt-6.2-sol@high GPT-6.2 Sol, OpenAI's go-to coding model, high reasoning. The ordinary choice: a normal code review, a design critique, or writing tests. Also choose this whenever the task names Sol, even when it asks for a careful or thorough review.
   gpt-6.2-astra@xhigh GPT-6.2 Astra, OpenAI's most capable model, extra-high reasoning; much more expensive than Sol. For a review where a missed problem would be costly: security, authentication, payments, data integrity, or concurrency, or when the task asks for a thorough or careful review. Also choose this when the task names Astra.
 agy Antigravity CLI (Google Gemini). For quick, low-stakes work: answering a question, explaining or summarizing code, documents, or error messages, reading a very large file or log, converting a format, and small mechanical edits such as a rename or a typo fix. It claims tasks that name Gemini, Flash, Pro, or Antigravity, or that ask for the fastest or cheapest option.
-  gemini-4-hydrogen-low Gemini 4 Hydrogen, low reasoning; the fastest and cheapest. For trivial work: a one-line answer, a typo fix, a format conversion, or a short summary.
-  gemini-4-hydrogen-high Gemini 4 Hydrogen, high reasoning. The ordinary choice: explaining code, summarizing long documents or logs, a rename across a codebase, or a question that needs some thought. Also choose this when the task names Gemini or Hydrogen.
-  gemini-4-neon-high Gemini 4 Neon, high reasoning; about twice as slow and twice the usage of Hydrogen. For a hard analysis or a careful opinion where a wrong conclusion would be costly. Also choose this when the task names Neon.
+  gemini-helium-low Gemini Helium, low reasoning; the fastest and cheapest. For trivial work: a one-line answer, a typo fix, a format conversion, or a short summary.
+  gemini-helium-high Gemini Helium, high reasoning. The ordinary choice: explaining code, summarizing long documents or logs, a rename across a codebase, or a question that needs some thought. Also choose this when the task names Gemini or Helium.
+  gemini-4-neon-high Gemini 4 Neon, high reasoning; slower and uses more than Helium. For a hard analysis or a careful opinion where a wrong conclusion would be costly. Also choose this when the task names Neon.
 devin Devin CLI (Cognition). For long unattended work that should run to completion without check-ins: building a whole project or a large feature from an existing spec or README, or carrying out a long multi-step plan, especially when the task says not to ask questions or that the user will be away. It claims tasks that name Devin or SWE-2.
   swe-2-medium Cognition SWE-2, medium effort; free. For clear, well-scoped unattended work with simple steps.
   swe-2-max Cognition SWE-2, maximum effort; free. The ordinary choice for an unattended project or feature built from a clear spec. Also choose this when the task names SWE-2.
@@ -8425,8 +8426,8 @@ aw rm review
 | kiro-cli | `aw run -n k -- kiro-cli chat --output-format stream-json "작업"` | `aw result k --field finalText` |
 
 - **모델은 사용자가 정한 게 아니면 `--model` 을 붙이지 않습니다.** 기본 옵션이 정합니다 (권장값: claude
-  `claude-opus-5-5`·`--effort xhigh`, codex `gpt-6.2-sol`·high, agy `gemini-4-hydrogen`·`--effort high`, devin `swe-2-max`, kiro-cli `claude-opus-5.5`).
-  사용량이 빠듯하다고 하면 수준이 아니라 모델을 낮춥니다 (claude Opus→Sonnet 5.5, codex Astra→Sol→Luna, agy Neon→Hydrogen). 지금 값은 `aw defaults get agy --model`, 사용자가
+  `claude-opus-5-5`·`--effort xhigh`, codex `gpt-6.2-sol`·high, agy `gemini-helium` (`--effort high`), devin `swe-2-max`, kiro-cli `claude-opus-5.5`).
+  사용량이 빠듯하다고 하면 수준이 아니라 모델을 낮춥니다 (claude Opus→Sonnet 5.5, codex Astra→Sol→Luna, agy Neon→Helium). 지금 값은 `aw defaults get agy --model`, 사용자가
   바꾸라고 하면 `aw defaults set agy --model <모델> [--effort <수준>]`. 이번 워커만 다르게 하려면 `--model` 을 줍니다.
 - **계정(프로필)**: 사용자가 claude·codex·agy 를 특정 계정으로 돌려 달라고 하면 `aw run --profile <이름> -- …` 입니다
   (계정 목록과 최근 사용량: `aw profile`, 기본 계정은 `default`). 셸에 `AW_CLAUDE_PROFILE`·`AW_CODEX_PROFILE`·`AW_AGY_PROFILE` 이 있으면

@@ -444,13 +444,13 @@ fin def-agy def-agy-model def-agy-effort def-agy-prompt def-kiro def-kiro-v2 def
   def-user def-devin def-devin-own def-devin-model def-off
 has "기본 옵션을 붙였다고 알려 줌" "$out" "기본 옵션이 붙었습니다"
 check "agy: 권한 우회와 기본 모델이 붙음 (줄마다 한 묶음). 직접 준 --model, 줄의 둘째 옵션(--effort=값)과 겹치는 줄만 빠지고, 프롬프트 속 옵션 이름은 옵션이 아님" \
-  "$(printf -- '-p=질문\n--dangerously-skip-permissions\n--model\ngemini-4-hydrogen\n--effort\nhigh')
+  "$(printf -- '-p=질문\n--dangerously-skip-permissions\n--model\ngemini-helium\n--effort\nhigh')
 ---
 $(printf -- '-p=질문\n--model\ngemini-3.1-pro-high\n--dangerously-skip-permissions')
 ---
 $(printf -- '-p=질문\n--effort=low\n--dangerously-skip-permissions')
 ---
-$(printf -- '-p=--model 을 설명해줘\n--model 뒤에 공백\n--dangerously-skip-permissions\n--model\ngemini-4-hydrogen\n--effort\nhigh')" \
+$(printf -- '-p=--model 을 설명해줘\n--model 뒤에 공백\n--dangerously-skip-permissions\n--model\ngemini-helium\n--effort\nhigh')" \
   "$("$AW" result def-agy)
 ---
 $("$AW" result def-agy-model)
@@ -512,14 +512,14 @@ check "사용자가 새 에이전트를 추가할 수 있음, 같은 옵션이 �
 # 읽기: aw defaults get
 "$AW" defaults --init --force >/dev/null 2>&1
 check "get <명령>: 묶음을 한 줄에 하나씩, <옵션>: 그 옵션이 든 묶음만 (kiro-cli 의 --v3 는 --agent-engine), 인자 없으면 적용될 줄 전부, 없는 명령은 빈 출력" \
-  "$(printf -- '--dangerously-skip-permissions\n--model gemini-4-hydrogen --effort high')|--model claude-opus-5.5|--agent-engine v3|agy --dangerously-skip-permissions|" \
+  "$(printf -- '--dangerously-skip-permissions\n--model gemini-helium --effort high')|--model claude-opus-5.5|--agent-engine v3|agy --dangerously-skip-permissions|" \
   "$("$AW" defaults get agy)|$("$AW" defaults get kiro-cli --model)|$("$AW" defaults get kiro-cli --v3)|$("$AW" defaults get | head -1)|$("$AW" defaults get nobody)"
 
 # 바꾸기: aw defaults set / unset
 out=$("$AW" defaults set agy --model gemini-3.1-pro-high)
 has_all "set: 바꾼 줄을 보여 주고, 옵션이 겹치는 줄을 제자리에서 바꾸고, 주석은 그대로" "$out
 $("$AW" defaults get agy)
-comment=$(grep -q '^# 모델:' "$AW_DEFAULTS" && echo 그대로 || echo 지워짐)" "- agy --model gemini-4-hydrogen --effort high" \
+comment=$(grep -q '^# 모델:' "$AW_DEFAULTS" && echo 그대로 || echo 지워짐)" "- agy --model gemini-helium --effort high" \
   "$(printf -- '--dangerously-skip-permissions\n--model gemini-3.1-pro-high')" "comment=그대로"
 "$AW" run -n def-set -- agy -p=질문 >/dev/null 2>&1
 fin def-set
@@ -1519,7 +1519,7 @@ rc=$code" "aw pick on" "꺼져 있습니다" "rc=1"
 
 out=$(awp pick on < /dev/null)
 has_all "aw pick on 이 권장 설명(모델·수준 줄)을 만들고, 키가 없으면 넣는 법을 알림" "$(cat "$AW_PICK" 2>/dev/null)
-$out" "  claude-opus-5-5@xhigh " "aw pick key"
+$out" "  claude-opus-5-5@xhigh " "  gemini-helium-low " "  gemini-helium-high " "aw pick key"
 out=$(awp pick --dry-run -- 리뷰해줘 2>&1); code=$?
 awp pick --fallback none --dry-run -- 리뷰해줘 >/dev/null 2>&1; code2=$?
 has_all "키가 없으면 첫 후보로 대신 (코드 0), --fallback none 이면 멈춤 (코드 1)" "$out
@@ -1788,7 +1788,7 @@ printf '%s\n' "$0" "$@"
 F
   chmod +x "$MB/$a"
 done
-printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\ngemini-3.1-pro-high\tGemini 3.1 Pro (High)\n' > "$MF/agy.list"
+printf 'gemini-helium-high\tGemini Helium (High)\ngemini-helium-low\tGemini Helium (Low)\ngemini-3.1-pro-high\tGemini 3.1 Pro (High)\n' > "$MF/agy.list"
 cat > "$MF/devin.list" <<'L'
 Available models (2 families)
 
@@ -1831,13 +1831,14 @@ awm() { env PATH="$MB:/usr/bin:/bin" CODEX_HOME="$MF/codex" "$AW" "$@"; }
 has_all "요약에 codex 모델 수와 기본 (config.toml 맨 위의 model), kiro-cli 의 기본(*), claude 는 목록 명령이 없음" "$(awm models)" \
   "codex     2     gpt-6-astra" "kiro-cli  3     auto" "목록 명령이 없어 확인하지 않음"
 check "devin: 계열·별칭·ID 를 다 모음" "$(printf '%s\n' swe-2 swe swe-2-high swe-2-max claude-opus-5.5 claude-opus-5-5-high)" "$(awm models devin)"
-check "agy: 모델 이름만" "$(printf '%s\n' gemini-3.8-flash-high gemini-3.8-flash-low gemini-3.1-pro-high)" "$(awm models agy)"
+check "agy: 모델 이름만" "$(printf '%s\n' gemini-helium-high gemini-helium-low gemini-3.1-pro-high)" "$(awm models agy)"
 has "kiro-cli: 기본은 앞에 *" "$(awm models kiro-cli)" "* auto"
 if awm models claude >/dev/null 2>&1; then ng "claude 목록을 안다고 함"; else ok "claude 목록은 모른다고 (코드 1)"; fi
 
 # 기본 옵션의 모델이 목록에 있으면 붙이고, 없으면 그 줄을 빼고 CLI 기본으로
-printf 'agy --model gemini-3.8-flash --effort high\ndevin --model swe\nkiro-cli --trust-all-tools\nkiro-cli --model gone-model\nclaude --model whatever-name\ncodex --model gpt-6-luna\n' > "$MF/defaults"
+printf 'agy --model gemini-helium --effort high\ndevin --model swe\nkiro-cli --trust-all-tools\nkiro-cli --model gone-model\nclaude --model whatever-name\ncodex --model gpt-6-luna\n' > "$MF/defaults"
 awd() { env PATH="$MB:/usr/bin:/bin" CODEX_HOME="$MF/codex" AW_DEFAULTS="$MF/defaults" "$AW" "$@"; }
+has "agy 기본 모델이 목록에 있다고 표시함" "$(awd models)" "기본 옵션 --model gemini-helium: 목록에 있음"
 awd run -n md-agy -- agy -p=작업 >/dev/null 2>&1
 awd run -n md-devin -- devin -p 작업 >/dev/null 2>&1
 out=$(awd run -n md-kiro -- kiro-cli chat 작업 2>&1)
@@ -1845,7 +1846,7 @@ awd run -n md-claude -- claude -p 작업 >/dev/null 2>&1
 printf '#!/bin/sh\nprintf "%%s\\n" "$0" "$@"\n' > "$MB/codex"; chmod +x "$MB/codex"
 awd run -n md-codex -- codex exec 작업 >/dev/null 2>&1
 awm wait md-agy md-devin md-kiro md-claude md-codex --timeout 10 >/dev/null 2>&1
-has "agy: 수준을 뗀 이름(gemini-3.8-flash)도 목록의 -high 와 맞음" "$(awm result md-agy)" "gemini-3.8-flash"
+has "agy: 수준을 뗀 이름(gemini-helium)도 목록의 -high 와 맞음" "$(awm result md-agy)" "gemini-helium"
 has "devin: 별칭(swe)도 목록에 있음" "$(awm result md-devin)" "swe"
 has_all "kiro-cli: 목록에 없는 모델 줄은 빼고 다른 줄(권한)은 그대로" "$(awm result md-kiro)" "!gone-model" "--trust-all-tools"
 has "kiro-cli: 뺀 줄 전체를 알림" "$out" "기본 옵션 '--model gone-model' 는 뺐습니다: 모델이 kiro-cli 의 모델 목록에 없음"
@@ -2772,7 +2773,7 @@ awa() { env AW_HOME="$AH" PATH="$AB:$PATH" AW_DEFAULTS="$NO_DEFAULTS" AW_BRIEF="
 DSP=--dangerously-skip-permissions
 
 : > "$AL"
-out=$(cd "$AWD" && awa "$AW" run -n ac1 --acp -- agy --output-format stream-json $DSP --model gemini-4-hydrogen --effort high -p='안녕 "따옴표"' 2>&1)
+out=$(cd "$AWD" && awa "$AW" run -n ac1 --acp -- agy --output-format stream-json $DSP --model gemini-helium --effort high -p='안녕 "따옴표"' 2>&1)
 # ACP 워커는 끝나는 데 1초 남짓 걸려서, 아래 워커들도 지금 같이 띄웁니다. 받은 줄은 따로 적게 해 $AL 에는 ac1 것만 남김
 AL2="$TMPROOT/acp-ac2.log"; ALX="$TMPROOT/acp-other.log"; : > "$AL2"
 awa env FAKE_AGY_LOG="$AL2" "$AW" run -n ac2 --acp -- agy $DSP --effort low -p=수준만 >/dev/null 2>&1
@@ -2784,7 +2785,7 @@ awa env FAKE_AGY_LOG="$ALX" "$AW" run -n acr --acp -- agy $DSP -p=REFUSE >/dev/n
 awa env FAKE_AGY_LOG="$ALX" "$AW" run -n acd --acp -- agy $DSP -p=DIE >/dev/null 2>&1
 awa env FAKE_AGY_LOG="$ALX" "$AW" run -n acb --acp -- agy $DSP --conversation bad-1 -p=x >/dev/null 2>&1
 has_all "ACP 로 띄웠다고 알림 (모델은 이름-수준 하나로), 기록된 명령은 agy … -p 그대로" "$out" \
-  "ACP 로 띄움: agy acp --dangerously-skip-permissions, 모델 gemini-4-hydrogen-high" "명령: agy --output-format stream-json"
+  "ACP 로 띄움: agy acp --dangerously-skip-permissions, 모델 gemini-helium-high" "명령: agy --output-format stream-json"
 fin_in "$AH" ac1; awa "$AW" wait ac1 --timeout 20 >/dev/null 2>&1
 check "끝나면 성공 (판정 end_turn)" 0 "$?"
 check "--field response: 마지막 턴의 답 조각을 이어 붙임" '답:안녕 "따옴표"' "$(awa "$AW" result ac1 --field response)"
@@ -2794,7 +2795,7 @@ check "meta: acp=1, 세션 ID" "1 fake-sid-1" "$(sed -n 's/^acp=//p' "$AH/worker
 has "agy acp 에 권한 우회만 넘김 (--model, -p 는 안 넘김)" "$(grep '^args:' "$AL")" "args:--dangerously-skip-permissions"
 has "initialize 부터" "$(sed -n 2p "$AL")" '"id":"aw-init","method":"initialize"'
 has_all "모델은 session/set_model 로, 프롬프트는 session/prompt 로 (JSON 이스케이프), --output-format 은 안 넘김, session/new 의 cwd 는 실행 디렉터리 그대로" "$(cat "$AL")" \
-  '"method":"session/set_model","params":{"sessionId":"fake-sid-1","modelId":"gemini-4-hydrogen-high"}' '"id":"aw-p1","method":"session/prompt"' "!output-format" "\"cwd\":\"$AWD\""
+  '"method":"session/set_model","params":{"sessionId":"fake-sid-1","modelId":"gemini-helium-high"}' '"id":"aw-p1","method":"session/prompt"' "!output-format" "\"cwd\":\"$AWD\""
 has "aw peek: 답" "$(awa "$AW" peek ac1 2>&1)" '답:안녕'
 
 fin_in "$AH" ac2; awa "$AW" wait ac2 --timeout 20 >/dev/null 2>&1
@@ -2895,7 +2896,7 @@ out6=$(awa env FAKE_AGY_LOG="$ALX" "$AW" resume acu6 --acp -- 이어 2>&1)
 has "이어서도 ACP (세션을 이음)" "$out" "세션 fake-sid-1 이어서"
 fin_in "$AH" ac1-r1; awa "$AW" wait ac1-r1 --timeout 20 >/dev/null 2>&1
 check "이어하기 성공" 0 "$?"
-has_all "session/resume 뒤 모델을 다시 정함" "$(cat "$AL")" '"method":"session/resume","params":{"sessionId":"fake-sid-1"' '"modelId":"gemini-4-hydrogen-high"'
+has_all "session/resume 뒤 모델을 다시 정함" "$(cat "$AL")" '"method":"session/resume","params":{"sessionId":"fake-sid-1"' '"modelId":"gemini-helium-high"'
 hasnt "--no-acp 로 이으면 -p 로" "$(awa "$AW" resume ac1-r1 --no-acp -- 또 2>&1)" "ACP 로 띄움"
 fin_in "$AH" ac1-r2; awa "$AW" wait ac1-r2 --timeout 20 >/dev/null 2>&1
 has "-p 워커를 --acp 로 이음" "$out6" "세션 old-p-sid 이어서"
