@@ -104,6 +104,7 @@ cd agent-worker
 | `aw resume <이름> [--fork] -- '프롬프트'` | 그 워커의 [대화를 이어서](#대화-이어하기) 새 워커로 (같은 모델·수준). `--fork` 는 새 세션으로 갈라짐 |
 | `aw resume --list [-d 경로] [--json]` | 이어할 만한 워커: 모델·수준, 캐시가 살아 있을지, 문맥 크기, 작업 첫 줄 |
 | `aw wait <이름...> [--timeout N] [--idle N]` | 끝날 때까지 대기 (실패면 0이 아닌 코드). `--idle` 은 [조용함](#조용할-때-생각-중인가-멈췄나) 알림 |
+| `aw wait <이름> --follow [-n 줄수] [--idle 초] [--timeout 초]` | 한 워커를 기다리면서 말과 도구 호출을 이어 보기 |
 | `aw say <이름> [--now\|--interrupt] -- '메시지'` | 도는 claude·agy·devin·codex 워커에 [같은 세션으로 메시지](#도는-중에-메시지-넣기-aw-say)를 넣음 |
 | `aw handoff <이름> [--to 에이전트[:모델[@수준]]] [-n 새이름]` | 같은 폴더·worktree 에서 [새 세션의 워커로 교체](#워커-교체-aw-handoff) (인계 메모를 넘김) |
 | `aw stop <이름...>` | 프로세스 그룹째 종료 |
@@ -133,6 +134,7 @@ cd agent-worker
 | `1` | 하나 이상 실패했거나 프로세스가 사라짐(`lost`) |
 | `2` | `--timeout` 으로 지정한 시간을 넘김 |
 | `3` | `--idle` 로 지정한 시간 동안 아무 신호가 없음 (워커는 끊지 않음) |
+| `4` | 워커가 없거나 대기 중 기록이 삭제되거나 교체됨 |
 
 ```sh
 if aw wait build test; then echo "둘 다 성공"; else echo "실패한 워커 있음"; aw list; fi
@@ -331,6 +333,24 @@ devin 은 텍스트를 줄바꿈 없이 한 줄로 길게 쌓습니다(실측). 
 
 에이전트는 한 번 보고 돌아오는 `aw peek` 을 씁니다. `aw follow` 와 `aw watch` 는 워커가 끝날 때까지
 돌아오지 않으므로 사람이 직접 볼 때 씁니다.
+
+에이전트가 기다리면서 사람에게 진행을 보여 줄 때는 `aw wait` 에 `--follow` 를 붙입니다.
+Claude Code의 백그라운드 셸에서 다음 명령을 실행하면 작업 칸에 말과 도구 호출이 이어서 보입니다.
+
+```sh
+aw wait review --follow --idle 600
+```
+
+`--follow` 는 워커 이름을 하나만 받습니다. `aw follow` 처럼 최근 활동 6개부터 보여 주고,
+`-n 0` 을 주면 새 활동만 보여 줍니다. 파일이나 파이프로 보내도 바로 출력합니다.
+`--idle` 은 평소처럼 출력, 에이전트 기록, 새 명령과 파일 변경을 살핍니다.
+종료 코드는 성공 0, 실패 1, `--timeout` 초과 2, `--idle` 동안 신호 없음 3입니다.
+워커가 없거나 대기 중 기록이 삭제되거나 교체되면 코드 4로 끝납니다.
+워커가 이미 끝났으면 남은 출력을 모두 보냅니다. 출력 파이프가 막히면 이 과정은 `--timeout`을 넘길 수 있습니다.
+시간 초과, 조용함 알림이나 Ctrl-C로 기다리기를 끝내도 워커는 계속 돕니다.
+백그라운드 셸이 `INT`를 무시하면 대기 명령에 `TERM`을 보내 중단합니다.
+옵션과 이름이 겹치면 `--` 뒤에 이름을 씁니다. 이름이 `--follow`인 워커는 `aw wait -- --follow`로 기다립니다.
+마지막 인자가 `--`이면 워커 이름으로 읽습니다. `aw wait ok --`는 `ok`와 `--`를 기다립니다.
 
 ### 조용할 때: 생각 중인가, 멈췄나
 
@@ -683,10 +703,10 @@ aw resume x4 -- '같은 대화에서 이어서 해 줘'
 
 app-server는 워커 폴더의 `live` 파일에 `out` 의 사건과 답 조각을 들어온 순서대로 함께 기록합니다.
 답 조각은 `type` 이 `item.delta` 인 사건입니다. `item.id` 는 완성된 말과 같고 `item.delta` 필드에
-새 글이 담깁니다. `aw follow` 만 이 파일을 읽습니다. `aw logs` 와 `aw result` 가 읽는 `out` 에는
+새 글이 담깁니다. `aw follow` 와 `aw wait --follow` 가 이 파일을 읽습니다. `aw logs` 와 `aw result` 가 읽는 `out` 에는
 기존과 같이 완성된 말이 남습니다. 명령은 시작과 끝만 남기고 명령 출력 조각은 저장하지 않습니다.
 `live` 에 쓰지 못하면 `err` 에 경고를 한 줄 남기고 워커는 계속 실행합니다.
-`aw follow` 는 `live` 에서 빠진 답을 `out` 의 완성된 말로 보완합니다.
+두 명령 모두 `live` 에서 빠진 답을 `out` 의 완성된 말로 보완합니다.
 
 aw의 `--profile`, `CODEX_HOME`, Codex의 모델과 추론 수준, 샌드박스 기본 옵션이 적용됩니다.
 Codex 자체의 `--profile`, `--approve-for-me`, `--output-last-message`처럼 옮길 수 없는 인자가 있으면 원래 `exec` 명령으로
@@ -1508,7 +1528,7 @@ mytool 128000
 | `handoff.gone.<이름>.md`, `handoff.N.md` | (`aw handoff`) 지워진 넘겨받은 워커의 흔적, 다시 넘기기 전의 인계 메모 |
 | `chain.q`, `chain.n`, `chain.pid` | (codex) `aw say` 로 받아 둔 메시지, 받은 수, 지금 도는 codex 의 pid (`pid` 는 이어 돌리는 셸) |
 | `app.session`, `app.queue`, `app.delivered` | (Codex app-server) 스레드 ID, `aw say`로 받은 메시지, 서버가 수신을 확인한 수. `inbox`는 서버에 보낸 요청이고, `out`에는 `exec --json` 형식으로 옮긴 턴, 명령, 답이 남습니다. |
-| `live` | Codex app-server에서 `aw follow` 가 읽는 파일. `out` 의 사건과 답 조각, 생각 시작과 도구 호출을 순서대로 기록합니다. |
+| `live` | Codex app-server에서 `aw follow` 와 `aw wait --follow` 가 읽는 파일. `out` 의 사건과 답 조각, 생각 시작과 도구 호출을 순서대로 기록합니다. |
 | `acp.session`, `acp.ready`, `acp.exit` | (ACP 워커) 연 세션 ID, 첫 프롬프트를 보냈다는 표시(`aw say` 가 기다림), 판정(`코드 사유`) |
 
 상태는 `running`(pid 살아 있음), `done`(코드 0), `failed`(0 아님. kiro-cli 의 거절·권한 거부·오류는 코드 0 이어도

@@ -3953,5 +3953,366 @@ if command -v perl >/dev/null 2>&1; then
     'fl-zombie: lost (종료 코드 없음)|1' "$(cat "$FH/zombie")|$rc"
 fi
 
+head_ "40. aw wait --follow, 기다리면서 진행 보기"
+has_all "wait 도움말이 진행 보기와 없는 워커의 종료 코드를 안내" "$("$AW" wait --help)" "--follow" "-n" "4 워커 없음"
+has "follow 도움말이 기다리면서 보여 주는 방법을 안내" "$("$AW" help follow)" "aw wait <이름> --follow"
+check "평소 wait 은 여러 워커의 요약만 한 번씩 출력" \
+  "$(printf 'fl-c: done (종료 코드 0)\nfl-t: failed (종료 코드 7)')" "$("$AW" wait fl-c fl-t 2>&1)"
+follow_fixture -n sh done
+check "평소 wait 은 -n 이라는 이름도 그대로 기다림" "-n: done (종료 코드 0)" "$("$AW" wait -n)"
+out=$("$AW" wait fl-c fl-t --follow 2>&1); rc=$?
+has_all "--follow 는 이름 둘을 거절" "$out rc=$rc" "하나만" "rc=1" "!종료 코드"
+for opt in '' --follow; do
+  out=$("$AW" wait "fl-c fl-raw" $opt 2>&1); rc=$?
+  has_all "wait${opt:+ $opt} 에서 공백이 든 이름 하나를 두 워커로 해석하지 않음" "$out rc=$rc" "잘못" "rc=1" "!종료 코드"
+done
+"$AW" wait no-such --follow >/dev/null 2>&1; rc1=$?
+"$AW" wait fl-c --follow -n -1 >/dev/null 2>&1; rc2=$?
+check "wait --follow 에서 없는 워커와 잘못된 줄 수" "4 1" "$rc1 $rc2"
+check "wait --follow 가 생각 내용을 숨기고 follow 와 같은 활동을 출력" \
+  "$("$AW" follow fl-space)" "$("$AW" wait --follow fl-space)"
+check "wait --follow -n 0 은 지난 활동을 생략" "fl-c: done (종료 코드 0)" "$("$AW" wait -n 0 fl-c --follow)"
+out=$("$AW" wait fl-t --follow -n 2 2>&1); rc=$?
+check "일반 명령의 마지막 조각 뒤 새 줄에 실패 요약을 한 번 출력" \
+  "$(printf '줄 1\n마지막\nfl-t: failed (종료 코드 7)|1')" "$out|$rc"
+follow_fixture wf-fail claude done
+printf 'auth=token\nacp_result=error\n' >> "$fd/meta"
+echo 1 > "$fd/exit"; echo 'invalid bearer token, rate limit exceeded' > "$fd/err"; : > "$fd/out"
+out=$("$AW" wait wf-fail --follow 2>&1); rc=$?
+check "실패 사유, 한도와 토큰 알림을 wait 과 똑같이 한 번만 출력" "$("$AW" wait wf-fail 2>&1)|1" "$out|$rc"
+
+# 별도 프로세스를 워커로 둬서 시험 셸의 자식들이 새 명령으로 잡히지 않게 합니다.
+sleep 60 &
+wf_worker=$!
+follow_fixture wf-live codex running
+echo "$wf_worker" > "$fd/pid"; : > "$fd/out"
+wf_delta() { printf '{"type":"item.delta","item":{"id":"a","type":"agent_message","delta":"%s"}}\n' "$1" >> "$fd/live"; }
+wf_delta 첫
+"$AW" wait wf-live --follow --timeout 10 > "$FH/wait-live" 2>&1 &
+fv=$!
+waitfor 15 grep -q 첫 "$FH/wait-live"
+wf_delta 조각
+if waitfor 15 grep -q 첫조각 "$FH/wait-live" && kill -0 "$fv" 2>/dev/null; then
+  ok "워커가 끝나기 전에 파일에 새 말 조각이 쌓임"
+else ng "워커가 끝나기 전에 파일에 진행이 보이지 않음"; fi
+wf_delta 끝
+echo 0 > "$fd/exit"
+follow_ended wf-live
+check "마지막 조각을 빠뜨리지 않고 새 줄에 성공 요약을 한 번 출력" \
+  "$(printf '첫조각끝\nwf-live: done (종료 코드 0)|0')" "$(cat "$FH/wait-live")|$rc"
+
+rm "$fd/exit"
+out=$("$AW" wait wf-live --follow --timeout 1 2>&1); rc=$?
+check "출력과 오류를 합쳐도 시간 초과 알림은 새 줄" \
+  "$(printf '첫조각끝\n시간 초과로 기다리기를 멈춥니다: wf-live|2')" "$out|$rc"
+out=$("$AW" wait wf-live --follow --idle 1 --timeout 5 2>&1); rc=$?
+has_all "live 에 말이 보여도 기존 신호가 없으면 새 줄에 조용함 알림" "$out rc=$rc" \
+  "$(printf '첫조각끝\nwf-live: ')" "신호가 없습니다" "rc=3"
+
+for sig in TERM HUP INT; do
+  case "$sig" in
+    TERM) expected=143 ;;
+    HUP) expected=129 ;;
+    INT) expected=130 ;;
+  esac
+  if [ "$sig" = INT ]; then
+    # 비대화형 셸은 & 로 띄우는 명령의 INT 를 무시합니다. 터미널처럼 기본값으로 되돌립니다.
+    command -v perl >/dev/null 2>&1 || continue
+    perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$AW" wait wf-live --follow --timeout 10 > "$FH/wait-$sig" 2>&1 &
+  else
+    "$AW" wait wf-live --follow --timeout 10 > "$FH/wait-$sig" 2>&1 &
+  fi
+  fv=$!
+  waitfor 15 grep -q 첫 "$FH/wait-$sig"
+  children=$(kids_of "$fv")
+  descendants=$(for child in $children; do kids_of "$child"; done)
+  kill -"$sig" "$fv"
+  follow_ended "wait $sig"
+  if [ "$rc" = "$expected" ] && kill -0 "$wf_worker" && [ -n "$descendants" ] && gone $children $descendants; then
+    ok "wait 만 $sig 을 받으면 코드 $expected, 워커는 살아 있고 보기용 셸, awk, sleep 은 종료"
+  else ng "wait $sig 종료 코드 $rc 또는 프로세스 정리"; fi
+done
+
+"$AW" wait wf-live --follow --timeout 10 > "$FH/wait-view" 2>&1 &
+fv=$!
+waitfor 15 grep -q 첫 "$FH/wait-view"
+wf_view=''
+for child in $(kids_of "$fv"); do
+  if [ -n "$(kids_of "$child")" ]; then wf_view=$child; break; fi
+done
+if [ -z "$wf_view" ] || ! kill -TERM "$wf_view" || ! waitfor 15 gone "$wf_view" || gone "$fv"; then
+  ng "보기용 프로세스만 따로 멈추지 못함"
+fi
+echo 0 > "$fd/exit"
+follow_ended wait-view
+check "보기만 종료해도 워커의 결과로 끝나고 요약은 새 줄" \
+  "$(printf '첫조각끝\nwf-live: done (종료 코드 0)|0')" "$(cat "$FH/wait-view")|$rc"
+kill "$wf_worker" 2>/dev/null; wait "$wf_worker" 2>/dev/null
+rm "$fd/exit"
+out=$("$AW" wait wf-live --follow --timeout 5 2>&1); rc=$?
+check "사라진 프로세스 알림도 새 줄에서 시작" \
+  "$(printf '첫조각끝\nwf-live: 프로세스가 사라졌습니다 (lost)|1')" "$out|$rc"
+
+head_ "41. wait 기록 교체와 진행 출력 중단"
+follow_fixture --follow sh done
+echo 7 > "$fd/exit"
+out=$("$AW" wait -- --follow 2>&1); rc=$?
+check "-- 뒤의 --follow 는 워커 이름" "--follow: failed (종료 코드 7)|1" "$out|$rc"
+has_all "이름과 옵션 구분, INT 를 무시하는 셸의 중단 방법 안내" "$("$AW" wait --help)" \
+  'aw wait -- --follow' 'INT' '중단은 TERM'
+for opt in --timeout --idle; do
+  for value in --follow -1 1.5 ''; do
+    out=$("$AW" wait fl-c "$opt" "$value" 2>&1); rc=$?
+    has_all "$opt 값 [$value] 은 기다리기 전에 거절" "$out rc=$rc" "0 이상의 정수" "rc=1" "!종료 코드"
+  done
+done
+follow_fixture wf-null claude done
+printf "%s\n" "'claude' '-p' '--output-format' 'json'" > "$fd/args"
+echo '{"result":null}' > "$fd/out"
+for cmd in follow 'wait --follow'; do
+  check "$cmd 에서 문자열이 아닌 JSON 결과와 요약을 분리" \
+    "$(printf 'null\nwf-null: done (종료 코드 0)')" "$("$AW" $cmd wf-null | tail -2)"
+done
+
+wf_sleeping() {
+  ps -eo ppid=,comm= | awk -v p="$1" '$1==p && $2 ~ /sleep$/ {found=1} END {exit !found}'
+}
+follow_fixture wf-first sh running
+follow_fixture wf-next sh running
+"$AW" wait wf-first wf-next --timeout 5 > "$FH/queued" 2>&1 &
+fv=$!
+waitfor 15 wf_sleeping "$fv"
+mv "$fd" "$FH/next-record"
+follow_fixture wf-next sh done
+echo 0 > "$AW_HOME/workers/wf-first/exit"
+follow_ended wf-next
+check "첫 워커를 기다리던 중 교체된 두 번째 워커의 결과도 거절" \
+  "$(printf 'wf-first: done (종료 코드 0)\nwf-next 워커 기록이 지워졌습니다.|4')" "$(cat "$FH/queued")|$rc"
+for opt in '' --follow; do
+  for state in running done; do
+    name="wf-reuse${opt}-$state"
+    follow_fixture "$name" sh running
+    printf OLD > "$fd/out"
+    "$AW" wait "$name" $opt --timeout 5 > "$FH/replaced" 2>&1 &
+    fv=$!
+    if [ -n "$opt" ]; then waitfor 15 grep -q OLD "$FH/replaced"
+    else waitfor 15 wf_sleeping "$fv"; fi
+    mv "$fd" "$FH/$name"
+    follow_fixture "$name" sh "$state"
+    echo NEW > "$fd/out"
+    follow_ended "$name"
+    has_all "wait${opt:+ $opt} 은 같은 이름의 새 $state 워커로 바뀌면 코드 4" \
+      "$(cat "$FH/replaced") rc=$rc" '기록이 지워졌습니다' 'rc=4' '!NEW' '!종료 코드'
+  done
+done
+follow_fixture wf-removed sh running
+printf 부분끝 > "$fd/out"
+"$AW" wait wf-removed --follow --timeout 5 > "$FH/removed-wait" 2>&1 &
+fv=$!
+waitfor 15 grep -q 부분끝 "$FH/removed-wait"
+rm -rf "$fd"
+follow_ended wf-removed
+check "원본이 사라져도 일반 명령의 마지막 조각과 삭제 알림을 분리" \
+  "$(printf '부분끝\nwf-removed 워커 기록이 지워졌습니다.|4')" "$(cat "$FH/removed-wait")|$rc"
+
+mkdir "$FH/tmp"
+follow_fixture wf-temp codex running
+: > "$fd/out"; wf_delta 시작
+env TMPDIR="$FH/tmp" "$AW" wait wf-temp --follow --timeout 5 > "$FH/temp-out" 2>&1 &
+fv=$!
+waitfor 15 grep -q 시작 "$FH/temp-out"
+rm -rf "$FH/tmp"/aw-wait.*
+echo 0 > "$fd/exit"
+follow_ended wf-temp
+check "진행용 임시 폴더가 사라져도 성공 결과와 요약을 유지" \
+  "$(printf '시작\nwf-temp: done (종료 코드 0)|0')" "$(cat "$FH/temp-out")|$rc"
+
+# 첫 줄을 읽은 뒤 나머지는 파이프에 막아 두고, 기록이 사라진 뒤에 마저 읽습니다.
+mkfifo "$FH/pipe"
+follow_fixture wf-faildel codex done
+echo 7 > "$fd/exit"; : > "$fd/out"
+wf_delta '첫줄\n'
+awk 'BEGIN {for (i=0; i<30000; i++) print "{\"type\":\"item.delta\",\"item\":{\"id\":\"a\",\"type\":\"agent_message\",\"delta\":\"123456789012345678901234567890123456\"}}"}' >> "$fd/live"
+"$AW" wait wf-faildel --follow > "$FH/pipe" 2>&1 &
+fv=$!
+exec 6< "$FH/pipe"
+IFS= read -r first <&6
+rm -rf "$fd"
+tail -1 <&6 > "$FH/last"
+exec 6<&-
+follow_ended wf-faildel
+check "지난 조각 3만 개를 보내는 중에 기록을 지워도 원래 실패를 보고" \
+  "첫줄|wf-faildel: failed (종료 코드 7)|1" "$first|$(cat "$FH/last")|$rc"
+
+follow_fixture wf-block codex running
+: > "$fd/out"; wf_delta '첫줄\n'
+awk 'BEGIN {printf "{\"type\":\"item.delta\",\"item\":{\"id\":\"a\",\"type\":\"agent_message\",\"delta\":\""
+  for (i=0; i<100000; i++) printf "0123456789"
+  print "\"}}"}' >> "$fd/live"
+for mode in timeout TERM closed success failure; do
+  rm -f "$fd/exit"
+  env TMPDIR="$FH/tmp" "$AW" wait wf-block --follow --timeout 2 > "$FH/pipe" 2> "$FH/pipe-err" &
+  fv=$!
+  exec 6< "$FH/pipe"
+  IFS= read -r first <&6
+  children=$(kids_of "$fv")
+  descendants=$(for child in $children; do kids_of "$child"; done)
+  expected=2
+  case "$mode" in
+    TERM) kill -TERM "$fv"; expected=143 ;;
+    closed) exec 6<&- ;;
+    success) exec 6<&-; echo 0 > "$fd/exit"; expected=0 ;;
+    failure) exec 6<&-; echo 7 > "$fd/exit"; expected=1 ;;
+  esac
+  if ! waitfor 18 gone "$fv"; then
+    ng "파이프 시험 $mode 에서 출력 때문에 대기가 끝나지 않음"
+    exec 6<&-
+  fi
+  exec 6<&-
+  follow_ended "$mode"
+  if [ "$first" = 첫줄 ] && [ "$rc" = "$expected" ] && gone $children $descendants && [ -z "$(ls -A "$FH/tmp")" ]; then
+    ok "파이프 시험 $mode 에서 코드 $expected, 하위 프로세스와 임시 폴더 정리"
+  else ng "파이프 시험 $mode 종료 코드 $rc 또는 정리"; fi
+  if [ "$expected" = 2 ]; then has "$mode 에서 오류 출력으로 시간 초과 알림" "$(cat "$FH/pipe-err")" "시간 초과"; fi
+done
+
+head_ "42. wait 시작 전 교체, 실행 폴더 삭제와 출력 경계"
+follow_fixture -- sh done
+echo 7 > "$fd/exit"
+out=$("$AW" wait fl-c -- 2>&1); rc=$?
+check "마지막 -- 도 워커 이름으로 기다림" \
+  "$(printf 'fl-c: done (종료 코드 0)\n--: failed (종료 코드 7)|1')" "$out|$rc"
+check "-- 하나만 있어도 같은 이름의 워커를 기다림" "--: failed (종료 코드 7)" "$("$AW" wait --)"
+has_all "wait 도움말에 이름 -- 와 기록 삭제, 교체 시 코드 4 안내" \
+  "$("$AW" wait --help)" "aw wait ok --" "4 워커 없음 또는 대기 중 기록 삭제나 교체"
+has_all "README에 대기 코드 4와 정상 출력 마무리의 시간 제한 안내" \
+  "$(cat "$SRC_DIR/README.md")" '| `4` | 워커가 없거나 대기 중 기록이 삭제되거나 교체됨' '출력 파이프가 막히면'
+has "스킬에 기다리던 기록이 지워지거나 교체될 때 코드 4 안내" \
+  "$("$AW" skill show)" '코드 4는 워커가 없거나 대기 중 기록이 삭제되거나 교체'
+
+# 처음 확인한 뒤 시작 시각을 구할 때 폴더를 바꿉니다. 새 활동은 한 글자도 내면 안 됩니다.
+mkdir "$FH/early"
+cat > "$FH/early/date" <<'FAKE'
+#!/bin/sh
+if [ "$1" = +%s ] && [ -d "$F_NEXT" ]; then
+  mv "$F_OLD" "$F_OLD.moved" && mv "$F_NEXT" "$F_OLD" || exit 1
+fi
+exec "$F_DATE" "$@"
+FAKE
+chmod +x "$FH/early/date"
+for opt in '' --follow; do
+  name="wf-early$opt"
+  follow_fixture "$name" sh done
+  echo 7 > "$fd/exit"; echo OLD > "$fd/out"
+  mkdir "$FH/new-worker"
+  echo 0 > "$FH/new-worker/exit"; echo NEW > "$FH/new-worker/out"
+  out=$(env PATH="$FH/early:$PATH" F_OLD="$fd" F_NEXT="$FH/new-worker" F_DATE="$(command -v date)" \
+    "$AW" wait "$name" $opt 2>&1); rc=$?
+  check "wait${opt:+ $opt} 시작 전 단일 워커 교체를 진행 출력 전에 거절" \
+    "$name 워커 기록이 지워졌습니다.|4" "$out|$rc"
+done
+
+for mode in success failure timeout multiple follow; do
+  name="wf-cwd-$mode"
+  follow_fixture "$name" sh running
+  echo 진행 > "$fd/out"
+  mkdir "$FH/cwd"
+  case "$mode" in
+    multiple) args=fl-c ;;
+    follow) args=--follow ;;
+    timeout) args='--timeout 1' ;;
+    *) args='' ;;
+  esac
+  (cd "$FH/cwd" && exec "$AW" wait "$name" $args) > "$FH/cwd-log" 2>&1 &
+  fv=$!
+  waitfor 15 wf_sleeping "$fv"
+  rmdir "$FH/cwd"
+  expected="$name: done (종료 코드 0)|0"
+  case "$mode" in
+    timeout) expected="시간 초과로 기다리기를 멈춥니다: $name|2" ;;
+    failure) echo 7 > "$fd/exit"; expected="$name: failed (종료 코드 7)|1" ;;
+    multiple) echo 0 > "$fd/exit"; expected=$(printf '%s: done (종료 코드 0)\nfl-c: done (종료 코드 0)|0' "$name") ;;
+    follow) echo 0 > "$fd/exit"; expected=$(printf '진행\n%s' "$expected") ;;
+    *) echo 0 > "$fd/exit" ;;
+  esac
+  follow_ended "$name"
+  check "실행 폴더가 사라져도 $mode 대기 결과와 요약 유지" "$expected" "$(cat "$FH/cwd-log")|$rc"
+done
+
+sleep 30 &
+wf_keeper=$!
+for name in wf-idle-a wf-idle-b; do
+  follow_fixture "$name" sh running
+  echo "$wf_keeper" > "$fd/pid"; echo "started=$(date +%s)" >> "$fd/meta"
+done
+"$AW" wait wf-idle-a wf-idle-b --idle 3 --timeout 9 > "$FH/idle-reuse" 2>&1 &
+fv=$!
+waitfor 15 wf_sleeping "$fv"
+mv "$fd" "$FH/idle-old"
+follow_fixture wf-idle-b sh running
+echo "$wf_keeper" > "$fd/pid"
+for i in 1 2 3 4; do echo 진행 >> "$AW_HOME/workers/wf-idle-a/out"; sleep 1; done
+follow_ended wf-idle-b
+check "다음 조용함 검사에서 교체된 워커의 신호를 쓰지 않고 코드 4" \
+  "wf-idle-b 워커 기록이 지워졌습니다.|4" "$(cat "$FH/idle-reuse")|$rc"
+kill "$wf_keeper" 2>/dev/null; wait "$wf_keeper" 2>/dev/null
+
+wf_only_sleep() {
+  ps -eo ppid=,comm= | awk -v p="$1" '$1==p && $2 !~ /sleep$/ {other=1} END {exit other}'
+}
+for mode in delete truncate newline alert; do
+  name="wf-out-$mode"
+  follow_fixture "$name" sh running
+  printf 부분끝 > "$fd/out"
+  if [ "$mode" = newline ]; then printf '\n' >> "$fd/out"; fi
+  "$AW" wait "$name" --follow --timeout 5 > "$FH/out-log" 2>&1 &
+  fv=$!
+  waitfor 15 grep -q 부분끝 "$FH/out-log"
+  if [ "$mode" = truncate ]; then : > "$fd/out"; else rm "$fd/out"; fi
+  if [ "$mode" = alert ]; then
+    kill -STOP "$fv"
+    echo 0 > "$fd/exit"
+    waitfor 10 wf_only_sleep "$fv"
+    rm -rf "$fd"
+    kill -CONT "$fv"
+    expected="$name 워커 기록이 지워졌습니다.|4"
+  else
+    echo 0 > "$fd/exit"
+    expected="$name: done (종료 코드 0)|0"
+  fi
+  follow_ended "$name"
+  check "out 변경($mode) 뒤 실제 출력에 맞춰 줄을 한 번만 닫음" \
+    "$(printf '부분끝\n%s' "$expected")" "$(cat "$FH/out-log")|$rc"
+done
+
+# 출력을 읽지 않는 동안 보기 셸만 강제로 끝내도 파이프를 닫기 전에 하위 프로세스가 끝나야 합니다.
+for agent in codex sh; do
+  name="wf-kill-$agent"
+  follow_fixture "$name" "$agent" running
+  if [ "$agent" = codex ]; then
+    : > "$fd/out"; wf_delta '첫줄\n'
+    for i in 1 2 3 4; do tail -1 "$AW_HOME/workers/wf-block/live" >> "$fd/live"; done
+  else
+    echo 첫줄 > "$fd/out"
+    for i in 1 2 3 4; do tail -1 "$AW_HOME/workers/wf-block/live" | tr -d '\n' >> "$fd/out"; done
+  fi
+  env TMPDIR="$FH/tmp" "$AW" wait "$name" --follow --timeout 2 > "$FH/pipe" 2> "$FH/kill-err" &
+  fv=$!
+  exec 6< "$FH/pipe"
+  IFS= read -r first <&6
+  children=$(kids_of "$fv")
+  wf_view=''
+  for child in $children; do
+    if [ -n "$(kids_of "$child")" ]; then wf_view=$child; break; fi
+  done
+  descendants=$(kids_of "$wf_view")
+  if [ -z "$wf_view" ] || ! kill -KILL "$wf_view" || ! waitfor 18 gone "$fv" || ! waitfor 10 gone $children $descendants; then
+    ng "$agent 보기 셸 강제 종료 뒤 출력 파이프에 걸린 프로세스가 남음"
+  else ok "$agent 보기 셸 강제 종료 뒤 출력 파이프를 닫기 전에 모든 프로세스를 정리"; fi
+  exec 6<&-
+  follow_ended "$name"
+  check "$agent 보기 셸 강제 종료와 무관하게 시간 초과로 종료" "첫줄|2" "$first|$rc"
+done
+
 printf '\n통과 %d / 실패 %d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

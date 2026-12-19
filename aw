@@ -11,7 +11,7 @@
 
 set -eu
 
-AW_VERSION=0.32.0
+AW_VERSION=0.33.0
 AW_HOME="${AW_HOME:-$HOME/.local/share/agent-worker}"
 AW_WORKERS="$AW_HOME/workers"
 AW_USAGE="$AW_HOME/usage"
@@ -41,7 +41,7 @@ aw — 아무 CLI 명령이나 백그라운드 워커로 돌리고 추적합니�
 사용법
   aw run [옵션] -- <실행할 명령...>    워커를 띄웁니다 (바로 반환)
   aw list [--json] [--state S] [--name 글롭] [--tag T] [--agent A] [--limit N]   목록과 상태
-  aw wait <이름...> [--timeout N]      끝날 때까지 대기 (종료 코드로 성패)
+  aw wait <이름...> [--timeout N]      끝날 때까지 대기 (한 워커의 진행도 보려면 --follow)
   aw result <이름> [--field KEY]       출력 전문, 또는 JSON 필드 하나
   aw resume <이름> [--fork] -- '프롬프트'   그 워커의 대화를 이어서 새 워커로 (같은 모델·수준)
   aw resume --list [-d 경로] [--json]  이어할 만한 워커: 모델·수준, 캐시가 살아 있을지, 문맥 크기
@@ -81,7 +81,7 @@ run 옵션
   --no-defaults / --no-brief / --no-say / --no-acp / --no-token  권한 옵션·지시문·메시지 받기·ACP·긴 토큰을 이번만 끔
 
 상태: running / done(0) / failed(≠0) / stopped(aw stop) / lost(코드 없이 사라짐, 재부팅 전에 띄운 것)
-wait 종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 시간 초과 / 3 조용함 / 4 그런 워커 없음 (다른 명령도 4)
+wait 종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 시간 초과 / 3 조용함 / 4 워커 없음 또는 대기 중 기록 삭제나 교체
   wait --idle N  N초 동안 출력·새 명령·파일 변경·생각 신호가 없으면 3 (끊지는 않음)
 
 자세히
@@ -328,7 +328,9 @@ T
   aw follow <이름> [-n 줄수]    최근 활동 6개부터 한 워커의 진행을 아래로 이어 씀 (-n 0 은 새 활동만)
   aw watch [이름...] [-i 초]    peek 을 몇 초마다 다시 그림. 끝나면 멈추고, Ctrl-C 해도 워커는 계속
   aw wait <이름> --idle N       N초 동안 아무 신호가 없으면 코드 3 으로 돌아옴 (끊지는 않음)
-  follow 와 watch 는 끝날 때까지 돌아오지 않으니 사람에게 알려 줍니다. 에이전트는 peek 을 씁니다.
+  follow 와 watch 는 사람이 직접 볼 때 씁니다. 에이전트가 한 번 확인할 때는 peek 을 씁니다.
+  에이전트가 기다리면서 사람에게 진행을 보여 줄 때는 aw wait <이름> --follow --idle 600 을 씁니다.
+  이때 -n 은 follow 와 같고, --idle 과 --timeout 은 평소 aw wait 과 같습니다.
 
 follow 에 보이는 것
   codex --app-server, agy와 devin의 ACP, kiro-cli stream-json은 말 조각을 받는 대로 이어 씁니다.
@@ -2267,9 +2269,10 @@ prof_pool_word() { case "$1" in auto) printf pool ;; *) printf '%s' "$1" ;; esac
 # 한도에 걸린 것 같으면 다른 계정으로 잇는 법을 알립니다 (aw wait, aw status).
 # agy 는 출력에 한도가 없어서, 그 자리에서 그 계정의 사용량을 한 번 물어(그 워커가 끝난 뒤 아직 안 물었으면)
 # 언제 풀리는지 알립니다. 다른 agy 계정(aw profile)이 있으면 그 계정으로 잇는 법도 알립니다.
-limit_note() { # <워커디렉터리> [들여쓰기]
+limit_note() { # <워커디렉터리> [들여쓰기] [워커 이름]
   ln_r=$(limit_hit "$1"); [ -n "$ln_r" ] || return 0
   ln_a=$(agent_of "$1"); ln_p=$(worker_profile "$1" "$ln_a")
+  ln_name=${3:-$(basename "$1")}
   if [ "$ln_a" = agy ]; then
     ln_e=$(mtime_of "$1/exit"); ln_s=$(agy_usage_summary "$ln_p")
     if [ -z "$ln_s" ] || [ "${ln_s##*"$TAB"}" -lt "${ln_e:-0}" ]; then agy_usage_fetch "$ln_p" || :; ln_s=$(agy_usage_summary "$ln_p"); fi
@@ -2277,14 +2280,14 @@ limit_note() { # <워커디렉터리> [들여쓰기]
     else warn "${2:-}  한도: agy 계정 $ln_p 이 한도에 걸린 것 같습니다 ($ln_r)."; fi
     [ -n "$ln_s" ] && warn "${2:-}        지금 사용량: $(printf '%s' "$ln_s" | cut -f2)"
     if [ "$(prof_names agy | wc -l | tr -d ' ')" -gt 1 ]; then
-      warn "${2:-}        다른 계정으로 같은 대화를 이으려면: aw resume $(basename "$1") --profile pool -- '이어서 해줘'   (계정: aw profile agy)"
+      warn "${2:-}        다른 계정으로 같은 대화를 이으려면: aw resume $ln_name --profile pool -- '이어서 해줘'   (계정: aw profile agy)"
     else
-      warn "${2:-}        풀린 뒤 같은 대화를 이으려면: aw resume $(basename "$1") -- '이어서 해줘'   (사용량: aw profile agy)"
+      warn "${2:-}        풀린 뒤 같은 대화를 이으려면: aw resume $ln_name -- '이어서 해줘'   (사용량: aw profile agy)"
     fi
     return 0
   fi
   warn "${2:-}  한도: $ln_a 계정 ${ln_p:-?} 이 한도에 걸린 것 같습니다 ($ln_r)."
-  warn "${2:-}        다른 계정으로 같은 대화를 이으려면: aw resume $(basename "$1") --profile pool -- '이어서 해줘'   (계정: aw profile)"
+  warn "${2:-}        다른 계정으로 같은 대화를 이으려면: aw resume $ln_name --profile pool -- '이어서 해줘'   (계정: aw profile)"
 }
 
 # 저장한 긴 토큰(aw profile token)으로 돈 claude 워커가 인증 오류로 끝났으면 알립니다 (aw wait, aw status).
@@ -4714,66 +4717,247 @@ cmd_result() {
   fi
 }
 
+# 한 번의 읽기 주기(0.2초)와 줄 마무리까지 기다립니다.
+wait_view_quick() {
+  for wf_try in 1 2 3; do
+    follow_alive "$wf_pid" || return 0
+    sleep 0.1 2>/dev/null || break
+  done
+  ! follow_alive "$wf_pid"
+}
+
+# 출력이 막히면 셸도 head, tail, awk를 기다릴 수 있습니다. 보기 쪽만 끝내고 거둡니다.
+wait_view_abort() {
+  [ -n "$wf_pid" ] || return 0
+  if pid_alive "$wf_pid"; then
+    wf_children=$(proc_descendants "$wf_pid") || wf_children=''
+    kill -TERM "$wf_pid" $wf_children 2>/dev/null || :
+    # 셸이 신호를 처리하면서 자식을 거둘 시간을 줍니다.
+    if ! wait_view_quick; then
+      wf_children=$(proc_descendants "$wf_pid") || wf_children=''
+      kill -KILL $wf_children "$wf_pid" 2>/dev/null || :
+    fi
+  fi
+  wait "$wf_pid" 2>/dev/null || :
+  wf_pid=''
+}
+
+# 실제 출력 파이프에 쓰는 cat은 대기 셸의 자식입니다. 보기 셸이 강제 종료돼도
+# cat을 거두면 안쪽 파이프의 읽는 쪽이 닫혀 awk, tail 등도 쓰기에서 풀립니다.
+wait_output_abort() {
+  if [ -n "$wf_output" ]; then
+    kill -TERM "$wf_output" 2>/dev/null || :
+    wait "$wf_output" 2>/dev/null || :
+    wf_output=''
+  fi
+}
+
+wait_cleanup() {
+  trap '' INT TERM HUP
+  wait_view_abort
+  wait_output_abort
+  if [ -n "$wf_dir" ]; then
+    rm -f "$wf_dir/stream" "$wf_dir/stop" "$wf_dir/output" "$wf_dir/raw" 2>/dev/null || :
+    rmdir "$wf_dir" 2>/dev/null || :
+  fi
+}
+
+# 정상 종료는 남은 출력을 다 보내고, 중단할 때는 막힌 출력을 기다리지 않습니다.
+wait_view_finish() {
+  [ -n "$wf_pid" ] || return 0
+  if [ "$1" = stop ] && ! wait_view_quick; then
+    wait_view_abort
+    return 1
+  fi
+  wf_view_rc=0
+  wait "$wf_pid" 2>/dev/null || wf_view_rc=$?
+  wf_pid=''
+  [ "$wf_view_rc" -eq 0 ]
+}
+
+wait_finish_output() {
+  if wait_view_finish "$1"; then
+    wf_pid=$wf_output; wf_output=''
+    wait_view_finish "$1" || wf_format='\n%s\n'
+  else
+    wf_format='\n%s\n'
+    wait_output_abort
+  fi
+}
+
+# 요약과 알림도 닫히거나 가득 찬 파이프로 나갈 수 있습니다.
+wait_write() {
+  trap '' PIPE
+  if [ -n "$wf_summary" ]; then
+    printf "$wf_format" "$wf_summary" 2>/dev/null || :
+    wf_format='%s\n'
+  fi
+  if [ -n "$wf_note" ]; then printf "$wf_format" "$wf_note" >&2 2>/dev/null || :; fi
+}
+
+wait_removed() {
+  wf_status=4; wf_summary=''; wf_note="${1:-$n} 워커 기록이 지워졌습니다."
+}
+
+# 처음 확인할 때부터 장치 번호, inode와 생성 시각으로 워커 폴더를 구별합니다.
+wait_identity() {
+  stat -c '%d:%i:%w' "$1/." 2>/dev/null || stat -f '%d:%i:%B' "$1/." 2>/dev/null
+}
+
+# 모든 이름에 처음 확인한 식별 정보를 순서대로 대응시킵니다.
+# 조용한 시간을 읽는 도중 폴더가 바뀌어도 새 워커의 활동으로 판단하지 않습니다.
+wait_idle() {
+  for wn in $names; do
+    wd=$(wdir "$wn")
+    [ "$(wait_identity "$wd")" = "$1" ] || { wait_removed "$wn"; return; }
+    wq=0
+    if [ "$(state_of "$wd")" = running ]; then wq=$(quiet_secs "$wd"); fi
+    [ "$(wait_identity "$wd")" = "$1" ] || { wait_removed "$wn"; return; }
+    if [ "$wq" -ge "$idle" ] && [ "$wf_status" -eq 0 ]; then
+      wf_status=3
+      wf_note="$wn: $(elapsed_str "$wq")째 신호가 없습니다 (--idle $idle). 워커는 계속 돕니다. 상태: aw peek $wn"
+    fi
+    shift
+  done
+}
+
+# 현재 폴더가 처음 들어간 워커입니다. 이름이 재사용돼도 새 폴더에서 결과를 읽지 않습니다.
+wait_one() {
+  wf_status=0; wf_summary=''; wf_note=''
+  if [ ! -f ./exit ] && from_old_boot .; then
+    wf_status=1; wf_note="$n: 재부팅 전에 띄운 워커라 프로세스가 없습니다 (lost)"; return
+  fi
+  while [ ! -f ./exit ]; do
+    [ "$d" -ef . ] || { wait_removed; return; }
+    if [ -n "$wf_pid" ] && ! pid_alive "$wf_pid"; then wait_finish_output stop; fi
+    p=$(cat ./pid 2>/dev/null || printf '')
+    if [ -n "$p" ] && ! pid_alive "$p" && [ ! -f ./exit ]; then
+      sleep 1
+      [ "$d" -ef . ] || { wait_removed; return; }
+      if [ ! -f ./exit ]; then
+        wf_status=1; wf_note="$n: 프로세스가 사라졌습니다 (lost)"; return
+      fi
+    fi
+    if [ "$timeout" -gt 0 ] && [ $(( $(now) - start )) -ge "$timeout" ]; then
+      wf_status=2; wf_note="시간 초과로 기다리기를 멈춥니다: $n"; return
+    fi
+    # --idle 은 진행 표시와 무관하게 모든 워커의 기존 신호를 5초마다 봅니다.
+    if [ "$idle" -gt 0 ]; then
+      tick=$((tick + 1))
+      if [ $((tick % 5)) -eq 1 ]; then
+        wait_idle "$@"
+        if [ "$wf_status" -ne 0 ]; then return 0; fi
+      fi
+    fi
+    sleep 1
+  done
+  # 지난 활동을 다 내보내는 사이 기록이 지워질 수 있어 종료 결과와 알림을 먼저 읽습니다.
+  if [ ! "$d" -ef . ] || ! code=$(cat ./exit 2>/dev/null) || [ -z "$code" ]; then
+    wait_removed; return
+  fi
+  fr=$(fail_reason_text .)
+  if [ "$(meta_get . stopped)" = 1 ]; then wf_state=stopped
+  elif [ "$code" = 0 ]; then wf_state=done
+  else wf_state=failed; fi
+  wf_summary="$n: $wf_state (종료 코드 $code${fr:+ — $fr})"
+  if [ "$code" != 0 ]; then
+    wf_status=1
+    wf_note=$({ limit_note . '' "$n"; token_note .; } 2>&1)
+  fi
+}
+
 cmd_wait() {
   timeout=0; idle=0; tick=0; names=''
+  wf_follow=0; wf_lines=$PEEK_LINES; wf_dir=''; wf_pid=''; wf_output=''
+  # --follow 가 없으면 -n 도 예전처럼 워커 이름입니다.
+  for wf_arg do
+    case "$wf_arg" in --) break ;; --follow) wf_follow=1; break ;; esac
+  done
+  wf_options=1
   while [ $# -gt 0 ]; do
-    case "$1" in
-      --timeout) timeout="${2:?--timeout 에 초가 필요합니다}"; shift 2 ;;
-      --idle)    idle="${2:?--idle 에 초가 필요합니다}"; shift 2 ;;
-      -h | --help)
-        say "사용법: aw wait <이름...> [--timeout 초] [--idle 초]"
-        say "종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 --timeout 초과 / 3 --idle 동안 신호 없음"
-        say "--idle 은 끊지 않고 알리기만 합니다. 조용함과 에이전트별 차이: aw help peek"
-        return 0 ;;
-      *) names="$names $1"; shift ;;
-    esac
+    if [ "$wf_options" -eq 1 ]; then
+      case "$1" in
+        --) if [ $# -gt 1 ]; then wf_options=0; shift; continue; fi ;;
+        --timeout | --idle)
+          case "${2:-}" in '' | *[!0-9]*) die "$1 에 0 이상의 정수가 필요합니다." ;; esac
+          [ "$2" -ge 0 ] 2>/dev/null || die "$1 에 0 이상의 정수가 필요합니다."
+          if [ "$1" = --timeout ]; then timeout=$2; else idle=$2; fi
+          shift 2; continue ;;
+        --follow) shift; continue ;;
+        -n) if [ "$wf_follow" -eq 1 ]; then wf_lines="${2:?-n 에 줄 수가 필요합니다}"; shift 2; continue; fi ;;
+        -h | --help)
+          say "사용법: aw wait <이름...> [--timeout 초] [--idle 초]"
+          say "        aw wait <이름> --follow [-n 줄수] [--idle 초] [--timeout 초]"
+          say "--follow 는 한 워커의 최근 활동 6개와 새 활동을 aw follow 처럼 이어 보여 줍니다."
+          say "-n 으로 지난 활동 수를 정합니다. -n 0 은 새 활동만 보여 줍니다."
+          say "-- 뒤에 인자가 있으면 모두 이름입니다. 이름이 --follow 이면 aw wait -- --follow 로 기다립니다."
+          say "마지막 인자가 -- 이면 워커 이름입니다. aw wait ok -- 는 ok 와 -- 를 기다립니다."
+          say "백그라운드 셸이 INT 를 무시하면 기다리기 중단은 TERM 을 쓰세요."
+          say "종료 코드: 0 전부 성공 / 1 하나 이상 실패 / 2 --timeout 초과 / 3 --idle 동안 신호 없음 / 4 워커 없음 또는 대기 중 기록 삭제나 교체"
+          say "--idle 은 끊지 않고 알리기만 합니다. 조용함과 에이전트별 차이: aw help peek"
+          return 0 ;;
+      esac
+    fi
+    valid_name "$1" || die "워커 이름이 잘못됐습니다: $1"
+    names="${names:+$names }$1"; shift
   done
   [ -n "$names" ] || die "기다릴 워커 이름이 필요합니다."
-  for n in $names; do need_worker "$n"; done
-  start=$(now)
-  rc=0
+  if [ "$wf_follow" -eq 1 ]; then
+    case "$names" in *' '*) die "aw wait --follow 에는 워커 이름을 하나만 주세요." ;; esac
+    case "$wf_lines" in *[!0-9]*) die "-n 에 0 이상의 정수가 필요합니다." ;; esac
+  fi
+  case "$AW_WORKERS" in /*) ;; *) AW_WORKERS="$PWD/$AW_WORKERS" ;; esac
+  case "$AW_USAGE" in /*) ;; *) AW_USAGE="$PWD/$AW_USAGE" ;; esac
   for n in $names; do
+    wf_id=$(wait_identity "$(wdir "$n")") || { warn "그런 워커가 없습니다: $n   (aw list 로 확인)"; return 4; }
+    set -- "$@" "$wf_id"
+  done
+  start=$(now)
+  if [ "$wf_follow" -eq 1 ]; then
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    trap wait_cleanup 0
+    if wf_dir=$(mktemp -d "${TMPDIR:-/tmp}/aw-wait.XXXXXX"); then
+      case "$wf_dir" in /*) ;; *) wf_dir="$PWD/$wf_dir" ;; esac
+    else
+      warn "진행을 표시할 임시 폴더를 만들 수 없어 기다리기만 합니다."
+    fi
+  fi
+  rc=0; wf_remaining=$names
+  for wf_id do
+    n=${wf_remaining%% *}; wf_remaining=${wf_remaining#* }
     d=$(wdir "$n")
-    # 재부팅 전에 띄운 워커의 pid 는 이제 남의 프로세스일 수 있어, 살아 있어도 기다리지 않습니다.
-    if [ ! -f "$d/exit" ] && from_old_boot "$d"; then
-      warn "$n: 재부팅 전에 띄운 워커라 프로세스가 없습니다 (lost)"; rc=1; continue
+    if ! CDPATH='' cd -P "$d" 2>/dev/null || [ "$(wait_identity .)" != "$wf_id" ]; then
+      warn "$n 워커 기록이 지워졌습니다."; return 4
     fi
-    while [ ! -f "$d/exit" ]; do
-      p=$(cat "$d/pid" 2>/dev/null || printf '')
-      if [ -n "$p" ] && ! pid_alive "$p" && [ ! -f "$d/exit" ]; then
-        sleep 1
-        [ -f "$d/exit" ] || { warn "$n: 프로세스가 사라졌습니다 (lost)"; rc=1; break; }
-      fi
-      if [ "$timeout" -gt 0 ] && [ $(( $(now) - start )) -ge "$timeout" ]; then
-        warn "시간 초과로 기다리기를 멈춥니다: $n"
-        return 2
-      fi
-      # --idle: 기다리는 워커 중 하나라도 그만큼 신호가 없으면 3 으로 돌아옵니다 (5초마다 봄).
-      # 끊지는 않습니다. 조용히 생각하다 정답을 내는 에이전트가 있어서입니다.
-      if [ "$idle" -gt 0 ]; then
-        tick=$((tick + 1))
-        if [ $((tick % 5)) -eq 1 ]; then
-          for wn in $names; do
-            wd=$(wdir "$wn")
-            [ "$(state_of "$wd")" = running ] || continue
-            wq=$(quiet_secs "$wd")
-            if [ "$wq" -ge "$idle" ]; then
-              warn "$wn: $(elapsed_str "$wq")째 신호가 없습니다 (--idle $idle). 워커는 계속 돕니다. 상태: aw peek $wn"
-              return 3
-            fi
-          done
-        fi
-      fi
-      sleep 1
-    done
-    if [ -f "$d/exit" ]; then
-      code=$(cat "$d/exit")
-      fr=$(fail_reason_text "$d")
-      say "$n: $(state_of "$d") (종료 코드 $code${fr:+ — $fr})"
-      [ "$code" = 0 ] || rc=1
-      limit_note "$d"
-      token_note "$d"
+    wf_format='%s\n'
+    if [ -n "$wf_dir" ] && mkfifo "$wf_dir/output"; then
+      fl_width=80
+      if [ -t 1 ]; then fl_width=$(tput cols 2>/dev/null || printf 80); fi
+      cat < "$wf_dir/output" &
+      wf_output=$!
+      follow_view "$n" "$wf_lines" "$wf_dir" > "$wf_dir/output" 2>/dev/null &
+      wf_pid=$!
     fi
+    wait_one "$@"
+    if [ -n "$wf_pid" ]; then
+      ( : > "$wf_dir/stop" ) 2>/dev/null || :
+      if [ -n "$wf_summary" ]; then wf_mode=finish; else wf_mode=stop; fi
+      wait_finish_output "$wf_mode"
+    fi
+    # 확보한 종료 결과는 기록이 지워져도 유효하지만, 같은 이름의 새 워커와 섞지 않습니다.
+    if [ ! "$d" -ef . ] && { [ -d "$d" ] || [ -z "$wf_summary" ]; }; then wait_removed; fi
+    if [ "$wf_follow" -eq 1 ]; then
+      wait_write &
+      wf_pid=$!
+      if [ -n "$wf_summary" ]; then wait_view_finish finish || :
+      else wait_view_finish stop || :; fi
+    else
+      if [ -n "$wf_summary" ]; then say "$wf_summary"; fi
+      if [ -n "$wf_note" ]; then warn "$wf_note"; fi
+    fi
+    case "$wf_status" in 0) ;; 1) rc=1 ;; *) return "$wf_status" ;; esac
   done
   return $rc
 }
@@ -6237,14 +6421,25 @@ follow_size() {
   printf 0
 }
 
+# 일반 명령은 이번에 읽은 묶음에서만 마지막 바이트를 봅니다. out이 잘리거나
+# 사라져도 앞서 출력한 글의 줄 경계는 바뀌지 않습니다. 빈 묶음은 건너뜁니다.
+follow_raw_emit() {
+  [ -s "$fl_raw" ] || return 0
+  cat "$fl_raw"
+  ff_newline=$(tail -c 1 "$fl_raw" | wc -l)
+}
+
 # 시작 시점의 크기까지만 지난 활동입니다. 그동안 더 쓴 바이트는 tail부터 읽고,
 # 이후에는 같은 파일을 열어 둔 채 읽은 자리에서 이어 갑니다.
 follow_feed() {
-  ff_open=0; ff_tick=0; ff_missing=0; ff_done=0
+  ff_open=0; ff_tick=0; ff_missing=0; ff_done=0; ff_newline=1
   if [ "$fl_done" -eq 1 ] && [ "$fl_lines" -eq 0 ]; then return 0; fi
   if [ "$fl_size" -gt 0 ]; then
     case "$fl_mode" in
-      raw) if [ "$fl_lines" -gt 0 ]; then head -c "$fl_size" "$fl_file" 2>/dev/null | tail -n "$fl_lines"; fi ;;
+      raw) if [ "$fl_lines" -gt 0 ]; then
+             head -c "$fl_size" "$fl_file" 2>/dev/null | tail -n "$fl_lines" > "$fl_raw"
+             follow_raw_emit
+           fi ;;
       stream) head -c "$fl_size" "$fl_file" 2>/dev/null || : ;;
     esac
   fi
@@ -6256,6 +6451,9 @@ follow_feed() {
   if [ "$fl_mode" = stream ]; then printf '\036\n'; fi
   while [ "$fl_path" -ef . ]; do
     if [ -f "$fl_dir/exit" ]; then ff_done=1
+    elif [ -n "$fl_wait" ]; then
+      # wait 가 기존 기준으로 lost, 시간 초과, 조용함을 판단합니다.
+      if [ -f "$fl_wait/stop" ] || [ ! -d "$fl_wait" ]; then ff_done=1; fi
     elif [ "$ff_tick" -eq 0 ]; then
       # run.sh는 명령이 끝난 뒤에도 출력을 정리하고 exit을 남깁니다. pgid는 그 셸의 PID입니다.
       ff_pid=$(cat "$fl_dir/pid" 2>/dev/null || :)
@@ -6279,9 +6477,15 @@ follow_feed() {
       if [ "$ff_open" -eq 0 ] && [ -f "$fl_file" ] && [ -r "$fl_file" ]; then
         exec 3< "$fl_file"
         ff_open=1
-        tail -c "+$((fl_size + 1))" <&3
+        if [ "$fl_mode" = raw ]; then
+          tail -c "+$((fl_size + 1))" <&3 > "$fl_raw"
+          follow_raw_emit
+        else tail -c "+$((fl_size + 1))" <&3; fi
       elif [ "$ff_open" -eq 1 ]; then
-        cat <&3
+        if [ "$fl_mode" = raw ]; then
+          cat <&3 > "$fl_raw"
+          follow_raw_emit
+        else cat <&3; fi
       fi
       if [ "$fl_mode" = stream ]; then
         if [ "$ff_done" -eq 1 ]; then printf '\034\n'; else printf '\036\n'; fi
@@ -6564,10 +6768,23 @@ cmd_follow() {
   case "$fl_lines" in *[!0-9]* | '') die "-n 에 0 이상의 정수가 필요합니다." ;; esac
   [ -n "$fl_name" ] || die "워커 이름이 필요합니다."
   need_worker "$fl_name"
+  follow_view "$fl_name" "$fl_lines" ''
+  fl_state=$(state_of .)
+  fl_code=$(cat ./exit 2>/dev/null || printf '없음')
+  if [ ! "$fl_path" -ef . ]; then warn "$fl_name 워커 기록이 지워졌습니다."; return 4; fi
+  if [ "$fl_state" = running ] && [ "$ff_missing" -ge 4 ]; then fl_state=lost; fi
+  say "$fl_name: $fl_state (종료 코드 $fl_code)"
+  [ "$fl_code" = 0 ]
+}
+
+# 진행만 출력합니다. 종료 상태와 알림은 부른 쪽에서 한 번만 씁니다.
+follow_view() { # <이름> <지난 활동 수> <wait의 임시 폴더 또는 빈 값>
+  fl_name=$1; fl_lines=$2; fl_wait=$3
   # 현재 폴더를 잡아 두면 기록을 지우고 같은 이름으로 다시 만들어도 구분할 수 있습니다.
-  CDPATH='' cd -P "$(wdir "$fl_name")" || return 4
+  if [ -z "$fl_wait" ]; then CDPATH='' cd -P "$(wdir "$fl_name")" || return 4; fi
   fl_path=$PWD; fl_dir=.
-  trap 'exit 0' INT TERM HUP
+  if [ -n "$fl_wait" ]; then trap 'exit 1' INT TERM HUP PIPE
+  else trap 'exit 0' INT TERM HUP; fi
   fl_retry=0; fl_done=0
   [ ! -f ./out.model ] || fl_retry=1
   [ ! -f ./exit ] || fl_done=1
@@ -6591,13 +6808,15 @@ cmd_follow() {
   esac
   case "$fl_mode" in
     stream)
-      fl_width=80
-      if [ -t 1 ]; then fl_width=$(tput cols 2>/dev/null || printf 80); fi
+      if [ -z "$fl_wait" ]; then
+        fl_width=80
+        if [ -t 1 ]; then fl_width=$(tput cols 2>/dev/null || printf 80); fi
+      fi
       # 부모 셸이 직접 파일을 읽고, 신호를 받으면 자신이 띄운 awk만 거둡니다.
-      fl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/aw-follow.XXXXXX")
+      fl_tmp=${fl_wait:-$(mktemp -d "${TMPDIR:-/tmp}/aw-follow.XXXXXX")}
       fl_reader=''
       trap 'if [ -n "$fl_reader" ]; then kill "$fl_reader" 2>/dev/null || :; wait "$fl_reader" 2>/dev/null || :; fi
-            rm -f "$fl_tmp/stream"; rmdir "$fl_tmp"' 0
+            if [ -z "$fl_wait" ]; then rm -f "$fl_tmp/stream"; rmdir "$fl_tmp"; fi' 0
       mkfifo "$fl_tmp/stream"
       follow_lines < "$fl_tmp/stream" &
       fl_reader=$!
@@ -6607,21 +6826,20 @@ cmd_follow() {
     json)
       say "json 형식은 실시간 출력이 없습니다. 끝나면 답을 보여 줍니다."
       follow_feed
+      if [ -n "$fl_wait" ] && [ ! -f ./exit ]; then return 0; fi
       if [ -f "$fl_file" ] && { [ "$fl_lines" -gt 0 ] || [ "$(follow_size "$fl_file")" -gt "$fl_size" ]; }; then
         case "$fl_agent" in claude) fl_field=result ;; agy) fl_field=response ;; *) fl_field=finalText ;; esac
-        json_str "$fl_field" < "$fl_file"
+        json_str "$fl_field" < "$fl_file" | awk '{ print }'
       fi ;;
     raw)
+      if [ -n "$fl_wait" ]; then fl_raw="$fl_wait/raw"
+      else
+        fl_raw=$(mktemp "${TMPDIR:-/tmp}/aw-follow.XXXXXX")
+        trap 'rm -f "$fl_raw"' 0
+      fi
       follow_feed
-      if [ -s "$fl_file" ] && { [ "$fl_lines" -gt 0 ] || [ "$(follow_size "$fl_file")" -gt "$fl_size" ]; } &&
-         [ -n "$(tail -c 1 "$fl_file")" ]; then printf '\n'; fi ;;
+      if [ "$ff_newline" -eq 0 ]; then printf '\n'; fi ;;
   esac
-  fl_state=$(state_of .)
-  fl_code=$(cat ./exit 2>/dev/null || printf '없음')
-  if [ ! "$fl_path" -ef . ]; then warn "$fl_name 워커 기록이 지워졌습니다."; return 4; fi
-  if [ "$fl_state" = running ] && [ "$ff_missing" -ge 4 ]; then fl_state=lost; fi
-  say "$fl_name: $fl_state (종료 코드 $fl_code)"
-  [ "$fl_code" = 0 ]
 }
 
 cmd_peek() {
@@ -8831,7 +9049,11 @@ aw rm review
 - **진행 상황**은 `aw peek <이름>` 입니다. 지금 도는 명령, 최근 활동(도구 호출과 말), 마지막 활동
   시각, worktree 에서 바뀐 파일 수가 나옵니다. 에이전트는 `aw peek` 을 씁니다.
   `aw follow <이름>` 은 말과 도구 호출을 이어 보여 주고, `aw watch` 는 진행 화면을 갱신합니다.
-  둘 다 워커가 끝날 때까지 돌아오지 않으니 사람이 직접 볼 수 있도록 사용자에게 알려 줍니다.
+  둘 다 사람이 직접 볼 때 씁니다. 에이전트가 기다리면서 사람에게 진행을 보여 줄 때는
+  `aw wait <이름> --follow --idle 600` 을 씁니다. 워커 이름은 하나만 받습니다.
+  `-n` 은 `aw follow` 와 같이 지난 활동 수를 정합니다 (기본 6개, 0이면 새 활동만).
+  종료 코드와 조용함 판단은 `aw wait` 과 같습니다.
+  `aw wait` 의 코드 4는 워커가 없거나 대기 중 기록이 삭제되거나 교체됐다는 뜻입니다.
 - 실패하면 `aw errs <이름>` 과 `aw logs <이름>` 을 먼저 봅니다. 전체 목록은 `aw list`.
 - **워커는 이 대화를 모릅니다.** 프롬프트에 목표, 관련 파일 경로, 제약, 원하는 출력 형식을
   전부 적습니다. 읽기만 할 작업이면 "파일을 고치지 마" 라고 분명히 씁니다.
@@ -8868,7 +9090,7 @@ aw rm review
 | --- | --- |
 | 몇 분 | `aw wait <이름> --timeout <셸 제한보다 조금 짧게> --idle 600` 을 코드 0·1 이 나올 때까지 반복 (코드 3 이면 위 조용함 알림). 셸 제한을 늘릴 수 있으면 늘려서 호출 횟수를 줄임 |
 | 수십 분 이상 | 붙잡혀 있지 않습니다. 띄운 뒤 다른 일을 하다가 사이사이 `aw peek <이름>` 으로 확인 |
-| 백그라운드 셸이 있으면 | `aw wait <이름>` 을 `--timeout` 없이 백그라운드로 걸어 두고, 끝났다는 알림을 받음 (Claude Code 의 백그라운드 실행 등) |
+| 백그라운드 셸이 있으면 | `aw wait <이름> --follow --idle 600` 을 백그라운드로 실행합니다. Claude Code 의 백그라운드 작업 칸에 진행이 보이고, 워커가 끝나거나 10분 동안 신호가 없으면 알림을 받습니다. |
 | 이 대화보다 오래 | 워커 이름과 확인 방법을 사용자에게 남기고 마침. 나중 대화에서 `aw list`, `aw result <이름>`, `aw resume <이름>` 으로 이어받음 |
 
 **가장 길게 맡길 때** (몇 시간짜리, 사람 없이 끝까지):
